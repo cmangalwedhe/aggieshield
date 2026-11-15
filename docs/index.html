@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AggieShield · AI Provenance Lab</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap top-row">
+    <div class="brand">
+      <svg class="shield" viewBox="0 0 48 56" aria-hidden="true"><path d="M24 2 4 9v17c0 13 8.5 23 20 28 11.500-5 20-15 20-28V9L24 2Z" fill="#500000" stroke="#fff" stroke-width="2"/><path d="M14 19h20v5h-7v18h-6V24h-7z" fill="#fff"/></svg>
+      <div>
+        <h1>Aggie<span>Shield</span></h1>
+        <p class="tag">AI provenance &amp; model attribution lab</p>
+      </div>
+    </div>
+    <div class="course">
+      <span class="mono">CSCE 477 · Cybersecurity</span>
+      <span>Dr. Kumar · Texas A&amp;M University</span>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="hero">
+    <p class="mono prompt">$ aggieshield --analyze <span class="blink">▮</span></p>
+    <h2>Was this attack content made by AI, and by which model?</h2>
+    <p>Submit a suspicious email, image, video or audio clip, or just describe the incident. Every signal is shown with its strength, so you can see <em>why</em> a verdict was reached and how far to trust it. Everything runs in your browser: nothing you paste or upload leaves this device.</p>
+  </section>
+
+  <form id="form" class="panel">
+    <div class="grid2">
+      <label>Threat vector
+        <select name="vector" id="vector">
+          <option value="auto">Auto-detect from input</option>
+          <option value="phishing">Phishing / spear-phishing email</option>
+          <option value="bec">Business email compromise</option>
+          <option value="vishing">Vishing / voice clone</option>
+          <option value="deepfake_video">Deepfake video</option>
+          <option value="synthetic_image">Synthetic image / forged ID</option>
+          <option value="disinformation">Disinformation campaign</option>
+          <option value="malicious_code">Malicious code</option>
+          <option value="prompt_injection">Prompt injection</option>
+        </select>
+      </label>
+      <label>Incident summary <span class="opt">optional</span>
+        <input type="text" name="summary" id="summary" placeholder="e.g. Finance got a call that sounded exactly like the CFO asking for a wire transfer">
+      </label>
+    </div>
+
+    <div class="tabs" role="tablist">
+      <button type="button" class="tab on" data-tab="text" role="tab">Text</button>
+      <button type="button" class="tab" data-tab="file" role="tab">File: image · video · audio · document</button>
+    </div>
+
+    <div id="tab-text">
+      <textarea name="text" id="text" rows="9" placeholder="Paste the suspicious email, message, post or code here…" spellcheck="false"></textarea>
+      <div class="samples"><span class="mono">samples:</span>
+        <button type="button" data-sample="ai">AI-written phish</button>
+        <button type="button" data-sample="human">Human message</button>
+        <button type="button" data-sample="hidden">Hidden-character payload</button>
+      </div>
+    </div>
+    <div id="tab-file" hidden>
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept="image/*,video/*,audio/*,.txt,.eml,.md,.html,.json,.py,.js,.ps1">
+        <strong id="drop-title">Drop a file or click to choose</strong>
+        <span id="drop-sub">PNG, JPEG, WebP, MP4, MOV, WebM, WAV, MP3, .eml, .txt · up to 100 MB · original files keep their metadata, screenshots do not</span>
+      </label>
+    </div>
+
+    <div class="actions">
+      <button type="submit" id="go">Analyze</button>
+      <span id="status" class="mono" role="status"></span>
+    </div>
+  </form>
+
+  <section id="results" aria-live="polite"></section>
+
+  <section class="panel methods">
+    <h3>How detection works</h3>
+    <div class="tiers">
+      <div><b class="t-prov">1 · Provenance</b><p>C2PA Content Credentials, IPTC <code>digitalSourceType</code>, and generator metadata (Stable Diffusion parameters, ComfyUI graphs, Midjourney job IDs). Strongest evidence; names the tool directly.</p></div>
+      <div><b class="t-arti">2 · Output artifacts</b><p>Leaked citation tokens, chat-template tokens, assistant boilerplate, and invisible Unicode such as U+202F. Often model-specific.</p></div>
+      <div><b class="t-styl">3 · Stylometry</b><p>Vocabulary, em-dash density, burstiness, rhetorical habits. Weak and capped: style alone never yields a high-confidence verdict.</p></div>
+      <div><b class="t-fore">4 · Signal forensics</b><p>Fourier-spectrum peaks, noise floor, output dimensions, digital silence. Weak and capped.</p></div>
+    </div>
+    <p class="fine">Invisible watermarks (Google SynthID, Anthropic's Claude text watermark) can only be read with the vendor's detector, so this tool reports them as not checkable instead of guessing. No detector is proof: a missing signal never proves human origin, and metadata can be stripped or forged.</p>
+  </section>
+</main>
+
+<footer class="wrap foot"><span>Gig 'em. Built for CSCE 477.</span><span class="mono">Unofficial student project · not affiliated with TAMU IT</span></footer>
+<script src="app.js"></script>
+</body>
+</html>
