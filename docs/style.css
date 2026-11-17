@@ -69,6 +69,12 @@ h4{margin:22px 0 8px;font-size:.78rem;text-transform:uppercase;letter-spacing:.0
 .attr .bar i{display:block;height:100%;background:var(--maroon-hi)}
 .attr .pct{font-family:var(--mono);text-align:right}
 .attr .basis{grid-column:1/-1;font-size:.8rem;color:var(--dim)}
+.attr.unk .bar i{background:var(--dim)}
+.attr.unk span:first-child{color:var(--dim);font-style:italic}
+.t-clf{color:#7fd1b9}
+.threat .why{color:var(--dim);font-size:.85rem;margin:-4px 0 10px}
+.threat .also{font-size:.85rem;margin:0 0 12px;display:grid;gap:4px}
+.threat .also b{color:var(--text)}
 .none{color:var(--dim);font-size:.92rem;margin:0}
 
 .find{display:grid;grid-template-columns:64px minmax(0,1fr);gap:12px;padding:10px 0;border-bottom:1px solid #2a1e1f}

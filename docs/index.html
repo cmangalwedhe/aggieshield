@@ -37,8 +37,12 @@
           <option value="auto">Auto-detect from input</option>
           <option value="phishing">Phishing / spear-phishing email</option>
           <option value="bec">Business email compromise</option>
+          <option value="smishing">Smishing / messaging-app lure</option>
+          <option value="quishing">QR-code phishing</option>
+          <option value="callback">Callback phishing</option>
           <option value="vishing">Vishing / voice clone</option>
           <option value="deepfake_video">Deepfake video</option>
+          <option value="fake_candidate">Fake job candidate</option>
           <option value="synthetic_image">Synthetic image / forged ID</option>
           <option value="disinformation">Disinformation campaign</option>
           <option value="malicious_code">Malicious code</option>
@@ -65,9 +69,9 @@
     </div>
     <div id="tab-file" hidden>
       <label class="drop" id="drop">
-        <input type="file" id="file" accept="image/*,video/*,audio/*,.txt,.eml,.md,.html,.json,.py,.js,.ps1">
+        <input type="file" id="file" accept="image/*,video/*,audio/*,.txt,.eml,.md,.html,.htm,.pdf,.docx,.docm,.xlsx,.xlsm,.pptx,.json,.py,.js,.ps1">
         <strong id="drop-title">Drop a file or click to choose</strong>
-        <span id="drop-sub">PNG, JPEG, WebP, MP4, MOV, WebM, WAV, MP3, .eml, .txt · up to 100 MB · original files keep their metadata, screenshots do not</span>
+        <span id="drop-sub">.eml (with headers and attachments), PDF, Word / Excel / PowerPoint, HTML, PNG, JPEG, MP4, WAV, MP3, .txt · up to 100 MB · original files keep their metadata, screenshots do not</span>
       </label>
     </div>
 
