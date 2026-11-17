@@ -68,7 +68,8 @@ function grabFrame(file) {
 
 // --- In-browser Python engine (Pyodide). Nothing is uploaded: files are analysed on this device. ---
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
-const PY_FILES = ["engine.py", "detector/core.py", "detector/provenance.py", "detector/text.py", "detector/media.py", "detector/threat.py"];
+const PY_FILES = ["engine.py", "detector/core.py", "detector/provenance.py", "detector/text.py", "detector/media.py", "detector/threat.py",
+  "detector/document.py", "detector/classifier.py", "detector/text_model.json"];
 const MAX_BYTES = 100 * 1024 * 1024;
 const status = $("#status");
 const say = (msg, err) => { status.className = err ? "mono err" : "mono"; status.textContent = msg; };
@@ -135,12 +136,12 @@ $("#form").addEventListener("submit", async (ev) => {
   }
 });
 
-const TIER = { provenance: ["prov", "Provenance"], artifact: ["arti", "Artifact"], stylometric: ["styl", "Style"], forensic: ["fore", "Signal"], context: ["cont", "Note"] };
+const TIER = { provenance: ["prov", "Provenance"], artifact: ["arti", "Artifact"], classifier: ["clf", "Classifier"], stylometric: ["styl", "Style"], forensic: ["fore", "Signal"], context: ["cont", "Note"] };
 const tone = (s) => (s >= 65 ? "c-ai" : s >= 40 ? "c-mid" : "c-human");
 
 function artifactCard(a) {
   const attr = a.attribution.length
-    ? a.attribution.map((m) => `<div class="attr"><span>${esc(m.model)}</span><span class="pct">${m.share}%</span><div class="bar"><i style="width:${m.share}%"></i></div><span class="basis">Basis: ${esc(m.basis)}</span></div>`).join("")
+    ? a.attribution.map((m) => `<div class="attr${m.model === "Unattributed" ? " unk" : ""}"><span>${esc(m.model)}</span><span class="pct">${m.share}%</span><div class="bar"><i style="width:${m.share}%"></i></div><span class="basis">Basis: ${esc(m.basis)}</span></div>`).join("")
     : `<p class="none">${a.score >= 40 ? "No model-specific signal found. The evidence does not point to a particular generator." : "Not applicable: no meaningful evidence of AI generation."}</p>`;
   const finds = a.findings.map((f) => {
     const [cls, label] = f.security ? ["sec", "Security"] : TIER[f.tier];
@@ -171,6 +172,8 @@ function threatCard(t) {
   return `<article class="panel card threat">
     <span class="kind">Threat context${t.inferred ? " · auto-detected" : ""}</span>
     <h3>${esc(t.label)}</h3>
+    <p class="why">Why: ${esc(t.reasons.join("; "))}</p>
+    ${t.also.length ? `<div class="also"><b>Also consistent with:</b>${t.also.map((x) => `<div><span class="pill t-styl">${esc(x.label)}</span> ${esc(x.reasons.join("; "))}${x.mitre.length ? ` · <span class="mitre">${x.mitre.map((m) => esc(m.id)).join(", ")}</span>` : ""}</div>`).join("")}</div>` : ""}
     ${t.notes.map((n) => `<div class="note">${esc(n)}</div>`).join("")}
     <div class="cols">
       <div><h4>How AI is used in this vector</h4><p class="none">${esc(t.ai_role)}</p>
