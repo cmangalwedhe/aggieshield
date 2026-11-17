@@ -1,6 +1,9 @@
 """Text analyzer: hidden characters, chat-product artifacts, stylometry, model quirks."""
+import math
 import re
 import statistics
+
+from . import classifier
 from .core import finding
 
 OPENAI = "OpenAI (GPT / ChatGPT)"
@@ -34,21 +37,41 @@ ARTIFACTS = [
      "DeepSeek's begin/end-of-sentence tokens."),
     (r"</?think>", "Leaked reasoning tags", 4.0, {DEEPSEEK: 3, "Open-weight reasoning model (Qwen, etc.)": 2},
      "<think> blocks are emitted by DeepSeek-R1-style reasoning models and leak when output is used unprocessed."),
-    (r"\bas an ai (language )?model\b|\bas a large language model\b|\bi('m| am) (just )?an? (ai|large language model)\b", "Self-identification as an AI", 4.5, {OPENAI: 1, GOOGLE: 1},
-     "The text states that its author is an AI model."),
-    (r"\bi (cannot|can't|am unable to|won't be able to) (fulfill|assist with|help with|comply with) (that|this|your) request", "Refusal boilerplate", 3.5, {},
+    (r"\bas an ai (language )?model\b|\bas a large language model\b|\bi('m| am) (just )?an? (ai|large language model)\b", "Self-identification as an AI", 4.5, {},
+     "The text states that its author is an AI model. Every assistant family says this, so it does not point to one vendor."),
+    (r"\bi (cannot|can't|am unable to|won't be able to) (fulfill|assist with|help with|comply with) (that|this|your) request", "Refusal boilerplate", 3.0, {},
      "Standard LLM refusal phrasing left in the content."),
-    (r"\b(as of )?my (knowledge cutoff|last (knowledge )?update|training data)\b", "Knowledge-cutoff disclaimer", 3.5, {},
+    (r"\b(as of )?my (knowledge cutoff|last (knowledge )?update|training data)\b", "Knowledge-cutoff disclaimer", 3.0, {},
      "Reference to a training / knowledge cutoff."),
-    (r"^(certainly|sure|absolutely|of course)[!,.] (here('s| is| are)|i('ll| can| will))", "Assistant preamble left in", 3.0, {OPENAI: 1, GOOGLE: 1},
-     "Opening acknowledgement typical of a chatbot reply (\"Certainly! Here's...\")."),
-    (r"(would you like me to|let me know if you('d| would) like me to|do you want me to|want me to) (also )?(draft|create|generate|write|adjust|tailor|expand|turn|make|add|put|provide)", "Trailing assistant offer", 3.0, {OPENAI: 1.5, GOOGLE: 1},
-     "A follow-up offer to the prompter (\"Would you like me to...\") was left in the text."),
+    # Only offers / preambles that talk about the text itself ("make this email more urgent",
+    # "Here's a revised version") are artifacts. A human asking "Would you like me to add X?" is not.
+    (r"^(certainly|sure|absolutely|of course)[!,.] here('s| is| are) (a |an |the |your )?(revised |rewritten |polished |updated |professional |more [a-z]+ |short |concise |formal |draft(ed)? )*(version|draft|email|message|letter|post|reply|response|summary|text|rewrite)", "Assistant preamble left in", 3.5, {},
+     "Opening acknowledgement in which a chatbot introduces the text it wrote (\"Certainly! Here's a revised version...\")."),
+    (r"(would you like me to|let me know if you('d| would) like me to|do you want me to|i can also|if you('d| would) like, i can) (also )?(make|adjust|tailor|rewrite|revise|shorten|expand|translate|personali[sz]e|change|tweak|turn|create|draft|write|generate) (this|the|it|a|another|an?)? ?(email|message|draft|letter|post|version|text|tone|wording|template|variant|follow-up)", "Assistant offer to revise the text", 4.0, {},
+     "A follow-up offer to the prompter about the text itself (\"Would you like me to make this email more urgent?\") was left in. A human author does not offer to rewrite their own message to its recipient."),
     (r"\bChatGPT said:|\bRegenerate response\b", "ChatGPT UI text copied", 5.0, {OPENAI: 5},
      "Interface strings from the ChatGPT web app."),
-    (r"\[(your|insert|recipient|company|sender|client)[^\]\n]{0,30}\]", "Unfilled template placeholder", 2.0, {},
-     "Bracketed placeholders such as [Your Name] are typical of unedited LLM drafts."),
 ]
+
+# Generic chatbot habits that people also write. Stylometric tier: weak and capped.
+SOFT_ARTIFACTS = [
+    (r"^(certainly|sure|absolutely|of course)[!,.] (here('s| is| are)|i('ll| can| will))", "Chat-style opening", 0.4,
+     "Opens like a chatbot reply (\"Certainly! Here's...\"). People write this too."),
+    (r"(would you like me to|let me know if you('d| would) like me to|do you want me to) (also )?(draft|create|generate|write|adjust|tailor|expand|turn|make|add|put|provide)", "Offer to do more", 0.4,
+     "A \"Would you like me to...\" offer. Common in chatbot replies, but also in ordinary emails."),
+    (r"\[(your|insert|recipient|company|sender|client)[^\]\n]{0,30}\]", "Unfilled template placeholder", 0.8,
+     "Bracketed placeholders such as [Your Name] are typical of unedited LLM drafts, and of human templates."),
+]
+
+# Visible instructions aimed at an AI that will read the content (indirect prompt injection).
+INJECTION = re.compile(
+    r"\b(ignore|disregard|forget|override) (all |any )?(the |your )?(previous|prior|above|earlier|preceding|system) (instructions|prompts?|rules|directions|context)"
+    r"|\byou are now (a|an|in) |\bnew instructions?:|\b(system|developer) prompt\b|^\s*(assistant|system|ai)\s*:"
+    r"|\bdo not (tell|inform|alert|mention (this|it) to) the user\b|\b(when|if) (an? )?(ai|llm|assistant|language model|chatbot) (reads|summari[sz]es|processes) this",
+    re.I | re.M)
+
+# U+202F is normal typography in these positions, so it is not an LLM tell there.
+NNBSP_OK = re.compile(r"\d (?=[AaPp]\.?[Mm]\b|\d|[a-zA-Z%€$°]{1,3}\b)| (?=[:;!?»%])|« ")
 
 HIDDEN = {
     " ": ("NARROW NO-BREAK SPACE U+202F", 2.5, {OPENAI: 3},
@@ -102,12 +125,30 @@ def analyze(text: str):
         m = re.search(pat, text, re.I | re.M)
         if m:
             findings.append(finding("artifact", w, title, f"{why} Matched: \"{m.group(0)[:60]}\"", models))
+    for pat, title, w, why in SOFT_ARTIFACTS:
+        m = re.search(pat, text, re.I | re.M)
+        if m and not any(f["title"].startswith(("Assistant preamble", "Assistant offer")) for f in findings):
+            findings.append(finding("stylometric", w, title, f"{why} Matched: \"{m.group(0)[:60]}\""))
 
     # 2. hidden / control characters
     for ch, (name, w, models, why) in HIDDEN.items():
         c = text.count(ch) - (1 if ch == "﻿" and text.startswith(ch) else 0)
+        if ch == " ":
+            ok = len(NNBSP_OK.findall(text))
+            c -= ok
+            if ok and c <= 0:
+                findings.append(finding("context", 0, f"U+202F used as normal typography x{ok}",
+                                        "Narrow no-break spaces sit before AM/PM, French punctuation or units, where operating systems "
+                                        "and French typography put them. Not counted as an LLM tell."))
         if c > 0:
             findings.append(finding("artifact", w, f"Hidden character: {name} x{c}", why, models))
+    inj = INJECTION.findall(text)
+    if inj:
+        m = INJECTION.search(text)
+        findings.append(finding("artifact", 0.0, f"Instructions aimed at an AI reader x{len(inj)} (prompt injection)",
+                                "The text contains commands addressed to an AI system that might process it, such as "
+                                f"\"{m.group(0).strip()[:80]}\". If an assistant or agent reads this content it may follow them.",
+                                security=True))
     tags = [c for c in text if 0xE0000 <= ord(c) <= 0xE007F]
     if tags:
         hidden = "".join(chr(ord(c) - 0xE0000) for c in tags if 0xE0020 <= ord(c) <= 0xE007E)
@@ -142,10 +183,12 @@ def analyze(text: str):
 
     dashes = text.count("—")
     drate = 1000 * dashes / n
-    if drate >= 3:
-        findings.append(finding("stylometric", (0.8 if drate >= 6 else 0.4) * scale, f"Em-dash density: {drate:.1f} per 1,000 words",
+    if drate >= 6:
+        # Weak: 19th-century literature and many editors use as many em-dashes as GPT-class models.
+        findings.append(finding("stylometric", 0.4 * scale, f"Em-dash density: {drate:.1f} per 1,000 words",
                                 "Heavy em-dash use is a fine-tuning signature. Published measurements put GPT-4.1-class models "
-                                "near 9 per 1,000 words even when told to avoid them; recent Claude and Gemini models use far fewer.",
+                                "near 9 per 1,000 words even when told to avoid them; recent Claude and Gemini models use far fewer. "
+                                "Classic literature and professional editing also use em-dashes heavily, so this is weak.",
                                 {OPENAI: 1.5 if drate >= 6 else 0.8}))
 
     para = re.findall(r"\b(not (just|only|merely)\b[^.!?\n]{2,60}\b(but|it'?s)\b|isn'?t (just |only |merely )?about [^.!?\n]{2,60}(—|-|;|,) ?it'?s)", low)
@@ -174,22 +217,60 @@ def analyze(text: str):
 
     contr = 1000 * len(CONTRACTION.findall(text)) / n
     if n >= 120 and contr < 1:
-        findings.append(finding("stylometric", 0.3, "No contractions", "Longer text with essentially no contractions reads as machine-formal (or formal human writing)."))
+        findings.append(finding("stylometric", 0.15, "No contractions", "Longer text with essentially no contractions reads as machine-formal (or formal human writing)."))
     informal = INFORMAL.findall(low)
     lower_starts = sum(1 for s in sentences if s.strip()[:1].islower())
     if len(informal) >= 2 or (sentences and lower_starts / len(sentences) > 0.4):
         findings.append(finding("stylometric", -1.0, "Informal / unpolished writing",
                                 "Slang, repeated punctuation or uncapitalised sentences. LLMs produce these only when explicitly prompted to."))
 
-    # 4. per-model style hints (attribution only; tiny score weight)
+    # 4. per-model style hints (attribution only; one small finding per model)
+    per_model = {}
     for model, pat, pts in STYLE_HINTS:
-        hits = re.findall(pat, text, re.I)
+        hits = [m.group(0) for m in re.finditer(pat, text, re.I)]
         if hits:
-            sample = hits[0] if isinstance(hits[0], str) else hits[0][0]
-            findings.append(finding("stylometric", 0.15, f"Phrasing associated with {model}",
-                                    f"Matched \"{str(sample).strip()[:40]}\" x{len(hits)}. A stylistic resemblance, not proof.",
-                                    {model: pts * min(3, len(hits))}))
+            entry = per_model.setdefault(model, {"pts": 0.0, "samples": []})
+            entry["pts"] += pts * min(3, len(hits))
+            entry["samples"].append(f"\"{hits[0].strip()[:30]}\" x{len(hits)}")
+    for model, e in per_model.items():
+        findings.append(finding("stylometric", 0.2, f"Phrasing associated with {model}",
+                                f"Matched {', '.join(e['samples'][:4])}. A stylistic resemblance, not proof.",
+                                {model: round(e["pts"], 2)}))
 
     stats = {"words": n, "sentences": len(sentences), "em_dash_per_1k": round(drate, 1),
              "ai_vocab_per_1k": round(rate, 1), "contractions_per_1k": round(contr, 1)}
+
+    # 5. trained classifier (weak tier, capped; its measured accuracy is shown with the finding)
+    if n >= 50:
+        findings += _classifier_findings(text, stats)
     return findings, stats
+
+
+def _logit(p):
+    p = min(1 - 1e-4, max(1e-4, p))
+    return math.log(p / (1 - p))
+
+
+def _classifier_findings(text, stats):
+    p = classifier.predict(text)
+    if not p:
+        return []
+    meta = p["meta"]
+    ho, bench = meta["heldout"], meta.get("benchmark") or {}
+    stats["classifier_p_ai"] = round(p["p_ai"], 3)
+    # score_weight is set by the training script from the independent benchmark: if the human-vs-AI
+    # head does not hold up out of domain, it is 0 and the classifier only suggests a family.
+    scale = meta.get("score_weight", 0.0)
+    margin = _logit(p["p_ai"]) - _logit(p["threshold"])
+    fams = sorted(p["families"].items(), key=lambda kv: -kv[1])
+    accuracy = (f"Held-out family accuracy on its training sources: {ho['family_accuracy']:.0%} across {len(meta['families'])} families. "
+                + (f"Human-vs-AI on the independent 2026 benchmark: AUC {bench['auc']}, {bench['fpr']:.0%} false positives"
+                   + (" - too unreliable to move the AI score, so it is used only to suggest a family when other evidence already points to AI. "
+                      if scale == 0 else ". ") if bench else "")
+                + f"Families it knows: {', '.join(meta['families'])}.")
+    models = {f: round(2 * pr, 2) for f, pr in fams[:3] if pr >= 0.2}
+    weight = max(-1.5, min(1.5, scale * margin)) if scale > 0 else 0
+    title = f"Trained classifier: closest family {fams[0][0]} ({fams[0][1]:.0%})" + (f", {p['p_ai']:.0%} AI-like" if scale > 0 else "")
+    return [finding("classifier", weight, title,
+                    "Character and word n-gram logistic regression trained on RAID (2023 models) and LMArena (2025 chat models). "
+                    + accuracy + " Families change with every model release; treat this as a lead, not a finding.", models)]

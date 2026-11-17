@@ -1,73 +1,113 @@
-"""Threat-vector context: social-engineering indicators and framework mapping.
+"""Threat-vector context: which attack(s) the evidence fits, social-engineering indicators,
+and framework mapping.
 
-Technique IDs follow MITRE ATT&CK Enterprise and MITRE ATLAS naming; check the
-live matrices (attack.mitre.org, atlas.mitre.org) before citing them formally.
+The vector is inferred from three sources and every reason is reported:
+  * the analyst's incident summary (keywords),
+  * the artifact's own content (payment requests, credential requests, QR codes, call-back
+    numbers, hidden instructions, macros ...), and
+  * the artifact type (image / video / audio / email / document).
+An incident can fit more than one vector (an AI-written BEC email with a cloned-voice follow-up),
+so a primary vector plus up to two secondary ones are returned.
+
+Technique IDs follow MITRE ATT&CK Enterprise / Mobile and MITRE ATLAS naming; check the live
+matrices (attack.mitre.org, atlas.mitre.org) before citing them formally.
 """
 import re
 from urllib.parse import urlparse
 
+AI_CAP = ("T1588.007", "Obtain Capabilities: Artificial Intelligence")
+
 VECTORS = {
     "phishing": {
         "label": "Phishing / spear-phishing email",
-        "keywords": r"phish|email|e-mail|inbox|credential|login page|password reset|link",
+        "summary": [r"phish", r"\be-?mail", r"inbox", r"login page|fake (login|site|page)", r"password reset", r"\blink\b", r"credential"],
         "mitre": [("T1566", "Phishing"), ("T1566.002", "Spearphishing Link"), ("T1598", "Phishing for Information"),
-                  ("T1588.007", "Obtain Capabilities: Artificial Intelligence"), ("AML.T0052", "ATLAS: Phishing (LLM-generated)")],
+                  AI_CAP, ("AML.T0052", "ATLAS: Phishing (LLM-generated)")],
         "collect": ["Full message source with headers (.eml)", "Landing-page URL and screenshot", "Any attachments (hash first)"],
         "ai_role": "LLMs remove the grammar and spelling errors legacy filters keyed on, localise lures into any language, and personalise at scale from scraped OSINT.",
     },
     "bec": {
         "label": "Business email compromise / invoice fraud",
-        "keywords": r"\bbec\b|invoice|wire transfer|vendor|payment|bank details|ceo fraud|payroll|gift card",
-        "mitre": [("T1566", "Phishing"), ("T1656", "Impersonation"), ("T1534", "Internal Spearphishing"),
-                  ("T1588.007", "Obtain Capabilities: Artificial Intelligence")],
+        "summary": [r"\bbec\b", r"invoice", r"wire( transfer)?", r"vendor", r"bank (details|account)", r"ceo fraud|\b(ceo|cfo|executive)\b", r"payroll|direct deposit", r"gift cards?"],
+        "mitre": [("T1566", "Phishing"), ("T1656", "Impersonation"), ("T1534", "Internal Spearphishing"), AI_CAP],
         "collect": ["The email thread with headers", "Any changed bank-detail documents (PDF/image)", "Voicemail or call recordings that accompanied it"],
         "ai_role": "LLMs imitate an executive's tone from a few samples; synthetic invoices and cloned voices are used to corroborate the request.",
     },
+    "smishing": {
+        "label": "Smishing / messaging-app lure",
+        "summary": [r"\bsms\b|text message|\btexts?\b|texted", r"whatsapp|imessage|telegram|signal app|\bdm\b", r"package|delivery|parcel|toll|usps|fedex|ups\b"],
+        "mitre": [("T1660", "Mobile ATT&CK: Phishing"), ("T1566.002", "Spearphishing Link"), ("T1656", "Impersonation"), AI_CAP],
+        "collect": ["Screenshot plus the raw message export (sender number, timestamp)", "The link, defanged, and where it redirects", "Carrier spam report reference"],
+        "ai_role": "LLMs write short, fluent lures in any language and run the follow-up chat when the victim replies.",
+    },
+    "quishing": {
+        "label": "QR-code phishing (quishing)",
+        "summary": [r"\bqr\b", r"scan(ned)? (a|the) code"],
+        "mitre": [("T1566.001", "Spearphishing Attachment"), ("T1566.002", "Spearphishing Link"), ("T1204.001", "User Execution: Malicious Link"), AI_CAP],
+        "collect": ["The original image or PDF containing the QR code", "The decoded URL (decode offline, do not open)", "Which device scanned it"],
+        "ai_role": "The QR code moves the link off the inspected email onto a personal phone; AI writes the surrounding pretext (parking fines, MFA re-enrolment, HR notices).",
+    },
+    "callback": {
+        "label": "Callback phishing (telephone-oriented attack)",
+        "summary": [r"call(ed)? (the|a) (number|support|helpline)", r"subscription|renewal|auto-?renew", r"refund", r"remote (access|desktop)|anydesk|teamviewer|screen ?share"],
+        "mitre": [("T1566.004", "Spearphishing Voice"), ("T1656", "Impersonation"), ("T1219", "Remote Access Tools"), AI_CAP],
+        "collect": ["The email or invoice with the phone number", "Call recording or notes", "Any remote-access tool that was installed"],
+        "ai_role": "Fake invoices are generated in bulk; AI voice agents can now answer the call-back line and walk victims through installing remote-access tools.",
+    },
     "vishing": {
         "label": "Vishing / voice-clone call",
-        "keywords": r"vish|voice|phone call|called|voicemail|audio|clone|sounded like",
-        "mitre": [("T1566.004", "Spearphishing Voice"), ("T1656", "Impersonation"), ("T1588.007", "Obtain Capabilities: Artificial Intelligence")],
+        "summary": [r"vish", r"\bvoice\b", r"phone call|\bcalled\b|\bcall\b", r"voicemail", r"\baudio\b", r"clone", r"sounded like"],
+        "mitre": [("T1566.004", "Spearphishing Voice"), ("T1656", "Impersonation"), AI_CAP],
         "collect": ["Call recording or voicemail file (original, not re-recorded)", "Caller ID / SIP headers", "A known-genuine sample of the impersonated voice"],
         "ai_role": "A few seconds of public audio is enough for a convincing clone; real-time voice conversion lets an operator hold a live conversation.",
     },
     "deepfake_video": {
         "label": "Deepfake video / synthetic meeting participant",
-        "keywords": r"deepfake|video|zoom|teams call|meeting|face swap|lip.?sync|webcam",
-        "mitre": [("T1656", "Impersonation"), ("T1566.003", "Spearphishing via Service"), ("T1588.007", "Obtain Capabilities: Artificial Intelligence")],
+        "summary": [r"deepfake", r"\bvideo\b", r"zoom|teams call|google meet|webex|video call", r"meeting", r"face ?swap|\bface\b", r"lip.?sync", r"webcam|camera"],
+        "mitre": [("T1656", "Impersonation"), ("T1566.003", "Spearphishing via Service"), AI_CAP],
         "collect": ["Original video file (not a screen recording)", "Platform meeting logs", "Still frames around face boundaries and hands"],
         "ai_role": "Face-swap and fully generated video are used for fake executives in meetings, fake job candidates and KYC bypass.",
     },
+    "fake_candidate": {
+        "label": "Fake job candidate / hiring fraud",
+        "summary": [r"candidate|applicant", r"interview", r"r[eé]sum[eé]|\bcv\b|hiring|recruit", r"new hire|onboard", r"remote (worker|employee|contractor)|it worker"],
+        "mitre": [("T1656", "Impersonation"), ("T1585", "Establish Accounts"), ("T1078", "Valid Accounts"), AI_CAP],
+        "collect": ["Interview recording and the candidate's application documents", "ID documents submitted (check for synthetic images)", "Login locations and device details once onboarded"],
+        "ai_role": "Generated résumés, face-swapped interviews and AI-written answers let operators get hired under false identities and then use legitimate access.",
+    },
     "synthetic_image": {
         "label": "Synthetic image / forged document or ID",
-        "keywords": r"image|photo|picture|screenshot|\bid\b|passport|licen[sc]e|kyc|receipt|document|profile pic",
-        "mitre": [("T1585", "Establish Accounts"), ("T1656", "Impersonation"), ("T1588.007", "Obtain Capabilities: Artificial Intelligence")],
+        "summary": [r"\bimage\b|photo|picture", r"screenshot", r"\bid\b|passport|licen[sc]e|kyc", r"receipt|document", r"profile pic"],
+        "mitre": [("T1585", "Establish Accounts"), ("T1656", "Impersonation"), AI_CAP],
         "collect": ["Original file as received (messaging apps strip metadata)", "Where it was first posted", "Reverse image search results"],
         "ai_role": "Generated faces back fake personas; generated documents and receipts support fraud and insurance / expense claims.",
     },
     "disinformation": {
         "label": "Disinformation / influence operation",
-        "keywords": r"disinfo|misinfo|propaganda|influence|bot network|fake news|astroturf|election|social media campaign",
-        "mitre": [("T1585.001", "Establish Accounts: Social Media Accounts"), ("T1588.007", "Obtain Capabilities: Artificial Intelligence"),
+        "summary": [r"disinfo|misinfo", r"propaganda", r"influence", r"bot network|\bbots\b", r"fake news", r"astroturf", r"election", r"social media campaign"],
+        "mitre": [("T1585.001", "Establish Accounts: Social Media Accounts"), AI_CAP,
                   ("DISARM", "See DISARM framework: Develop Content / AI-generated text and images")],
         "collect": ["Multiple posts from the suspected network (compare for shared phrasing)", "Account creation dates", "Attached media originals"],
         "ai_role": "LLMs produce many distinct-looking posts on one narrative; shared phrasing quirks across accounts reveal the common generator.",
     },
     "malicious_code": {
         "label": "Malicious code / script",
-        "keywords": r"malware|script|payload|ransomware|powershell|macro|code|dropper|stealer",
-        "mitre": [("T1587.001", "Develop Capabilities: Malware"), ("T1027", "Obfuscated Files or Information"),
-                  ("T1588.007", "Obtain Capabilities: Artificial Intelligence")],
+        "summary": [r"malware", r"script", r"payload", r"ransomware", r"powershell", r"macro", r"dropper|stealer|loader"],
+        "mitre": [("T1587.001", "Develop Capabilities: Malware"), ("T1027", "Obfuscated Files or Information"), ("T1204.002", "User Execution: Malicious File"), AI_CAP],
         "collect": ["The sample (handle in a sandbox only)", "Comments and variable names intact", "Delivery email or page"],
         "ai_role": "LLM-written malware tends to be over-commented and textbook-structured; leftover explanatory comments are the usual tell.",
     },
     "prompt_injection": {
         "label": "Prompt injection / hidden instructions",
-        "keywords": r"prompt injection|jailbreak|hidden text|invisible|instructions to the (ai|model|assistant)",
+        "summary": [r"prompt injection", r"jailbreak", r"hidden text", r"invisible", r"instructions to the (ai|model|assistant)", r"copilot|\bagent\b|assistant"],
         "mitre": [("AML.T0051", "ATLAS: LLM Prompt Injection"), ("AML.T0054", "ATLAS: LLM Jailbreak"), ("T1027", "Obfuscated Files or Information")],
         "collect": ["Raw bytes of the document or page (do not retype)", "The AI system that processed it and its tool permissions"],
         "ai_role": "Here the AI system is the target: invisible Unicode, white-on-white text or metadata carries instructions for an assistant to follow.",
     },
 }
+# On equal scores, prefer the more specific vector.
+PRIORITY = ["prompt_injection", "quishing", "callback", "bec", "fake_candidate", "smishing", "deepfake_video",
+            "vishing", "malicious_code", "synthetic_image", "disinformation", "phishing"]
 
 AI_ENABLEMENT_CUES = [
     (r"perfect (grammar|english|spelling)|no (typos|spelling mistakes)|well[- ]written|flawless", "Unusually polished language"),
@@ -79,38 +119,35 @@ AI_ENABLEMENT_CUES = [
     (r"deepfake|ai[- ]generated|chatgpt|generated by ai|synthetic", "Reporter already suspects AI"),
 ]
 
-URGENCY = r"urgent|immediately|within \d+ (hours?|minutes?|days?)|as soon as possible|asap|final (notice|warning)|act now|expires?|suspended|locked|deadline|right away|time[- ]sensitive"
-CRED = r"verify your (account|identity|password)|confirm your (account|identity|credentials|details)|password|log ?in|sign ?in|credentials|ssn|social security|one[- ]time (code|passcode)|mfa code|2fa"
+URGENCY = r"urgent(ly)?|immediately|within \d+ (hours?|minutes?)|as soon as possible|\basap\b|final (notice|warning)|act now|suspended|locked|right away|time[- ]sensitive|today only"
+URGENCY_WEAK = r"deadline|expires?|by (end of )?(today|tomorrow|friday|monday)"
+CRED = r"verify your (account|identity|password)|confirm your (account|identity|credentials|details|password)|(enter|provide|reset|update) your (password|credentials|login)|social security|\bssn\b|one[- ]time (code|passcode)|mfa code|2fa code|verification code"
 MONEY = r"wire transfer|bank (account|details)|invoice|payment|gift cards?|bitcoin|crypto|routing number|payroll|direct deposit"
+PAY_CHANGE = r"(new|updated|changed?|different) (bank(ing)?|account|remittance|payment) (details|information|account|instructions|partner)|update (our|the) (bank|payment) (details|information)"
 AUTHORITY = r"\b(ceo|cfo|it (support|department|help ?desk)|security team|human resources|\bhr\b|administrator|compliance|irs|microsoft|apple|paypal|amazon|bank)\b"
 SECRECY = r"confidential|do not (share|discuss|tell)|keep this (between|private|quiet)|discreet"
+QR = r"scan (the|this|our)? ?(qr|code)|qr[- ]code"
+PHONE = r"(\+?1[ .-]?)?\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}"
+CALLBACK = r"(call|contact|reach) (us|our (billing|support|helpline)|the (number|helpline)|customer (care|support))|to cancel|cancel (this|your) (order|subscription|renewal)|been charged|auto-?renew"
+SMS_LURE = r"\b(usps|fedex|dhl|ups)\b|package|parcel|delivery (attempt|failed)|unpaid toll|reply stop|reply y\b"
+HIRING = r"\b(interview|candidate|applicant|r[eé]sum[eé]|position|offer letter|onboarding)\b"
+CODE = r"powershell|invoke-(expression|webrequest)|frombase64string|-enc(odedcommand)? |\beval\(|document\.write|wscript|cmd\.exe|curl .*\| *(ba)?sh|base64 -d"
 SHORTENERS = {"bit.ly", "tinyurl.com", "t.co", "goo.gl", "is.gd", "rb.gy", "cutt.ly", "ow.ly", "shorturl.at"}
 
 
-def infer_vector(vector, summary, kind):
-    if vector in VECTORS:
-        return vector
-    s = (summary or "").lower()
-    best, hits = None, 0
-    for key, v in VECTORS.items():
-        c = len(re.findall(v["keywords"], s))
-        if c > hits:
-            best, hits = key, c
-    if best:
-        return best
-    return {"image": "synthetic_image", "video": "deepfake_video", "audio": "vishing", "text": "phishing"}.get(kind, "phishing")
-
-
-def social_engineering(text):
+def social_engineering(text, extra=None):
     """Score social-engineering pressure in an artifact's text. Independent of AI-origin."""
     low = text.lower()
-    indicators, score = [], 0
-    for pat, label, pts in [(URGENCY, "Urgency / time pressure", 20), (CRED, "Credential or identity request", 25),
-                            (MONEY, "Payment or financial request", 20), (AUTHORITY, "Authority / brand impersonation cue", 10),
-                            (SECRECY, "Secrecy request", 10)]:
+    indicators, score, lure = [], 0, False
+    for pat, label, pts, core in [(URGENCY, "Urgency / time pressure", 20, False), (URGENCY_WEAK, "Deadline mentioned", 5, False),
+                                  (CRED, "Credential or identity request", 25, True), (PAY_CHANGE, "Change of payment details", 30, True),
+                                  (MONEY, "Payment or financial request", 15, False), (AUTHORITY, "Authority / brand impersonation cue", 10, False),
+                                  (SECRECY, "Secrecy request", 15, True), (QR, "Asks the reader to scan a QR code", 20, True),
+                                  (CALLBACK, "Call-back request", 15, False)]:
         hits = sorted(set(m.group(0) for m in re.finditer(pat, low)))
         if hits:
             score += pts
+            lure |= core
             indicators.append({"label": label, "detail": ", ".join(hits[:5])})
 
     for url in re.findall(r"https?://[^\s<>\"')\]]+", text):
@@ -130,38 +167,116 @@ def social_engineering(text):
             flags.append("userinfo '@' trick in URL")
         if flags:
             score += 15
+            lure = True
             indicators.append({"label": "Suspicious link", "detail": f"{host}: {'; '.join(flags)}"})
     for shown, target in re.findall(r"\[([^\]]*https?://[^\]]+)\]\((https?://[^)]+)\)", text):
         if urlparse(shown.strip()).hostname != urlparse(target).hostname:
             score += 20
+            lure = True
             indicators.append({"label": "Link text / target mismatch", "detail": f"shows {shown.strip()} but goes to {target}"})
 
-    return {"score": min(100, score), "indicators": indicators}
+    for ind in extra or []:  # email-header and document indicators from detector/document.py
+        score += ind.get("points", 10)
+        lure |= ind.get("lure", False)
+        indicators.append({"label": ind["label"], "detail": ind["detail"]})
+
+    return {"score": min(100, score), "indicators": indicators, "lure": lure}
 
 
-def assess(vector, summary, kind, artifact_text=None, ai_score=None, security_findings=0):
-    key = infer_vector(vector, summary, kind)
+def _hits(patterns, text):
+    return [m.group(0) for p in patterns for m in [re.search(p, text)] if m]
+
+
+def infer_vectors(vector, summary, kind, text, se, signals):
+    """Return [(key, score, reasons)] sorted best first."""
+    scores = {k: 0.0 for k in VECTORS}
+    reasons = {k: [] for k in VECTORS}
+
+    def add(k, pts, why):
+        scores[k] += pts
+        reasons[k].append(why)
+
+    if vector in VECTORS:
+        add(vector, 100, "selected by the analyst")
+    s = (summary or "").lower()
+    for k, v in VECTORS.items():
+        h = _hits(v["summary"], s)
+        if h:
+            add(k, 2 * len(h), "summary mentions " + ", ".join(f"\"{x}\"" for x in h[:3]))
+
+    low = (text or "").lower()
+    labels = {i["label"] for i in (se or {}).get("indicators", [])}
+    if low:
+        if "Change of payment details" in labels:
+            add("bec", 5, "asks to change payment details")
+        if "Payment or financial request" in labels:
+            add("bec", 2.5 + (1 if "Authority / brand impersonation cue" in labels else 0) + (1.5 if "Secrecy request" in labels else 0),
+                "requests a payment" + (" from an authority figure" if "Authority / brand impersonation cue" in labels else "")
+                + (" and asks for secrecy" if "Secrecy request" in labels else ""))
+        if "Credential or identity request" in labels:
+            add("phishing", 3, "asks for credentials or identity details")
+        if "Suspicious link" in labels or "Link text / target mismatch" in labels:
+            add("phishing", 2, "contains a suspicious link")
+        if re.search(QR, low):
+            add("quishing", 6, "tells the reader to scan a QR code")
+        if re.search(PHONE, low) and re.search(CALLBACK, low):
+            add("callback", 6, "gives a phone number and asks the reader to call it")
+        if re.search(SMS_LURE, low) and len(low.split()) < 90:
+            add("smishing", 3, "short delivery / toll style message")
+        if len(re.findall(HIRING, low)) >= 2:
+            add("fake_candidate", 2, "hiring / interview content")
+        if re.search(CODE, low):
+            add("malicious_code", 4, "contains script or command-line code")
+    if signals.get("security"):
+        add("prompt_injection", 6, "hidden characters or instructions aimed at an AI reader")
+    if signals.get("macros"):
+        add("malicious_code", 4, "document contains macros")
+    if signals.get("email"):
+        add("phishing", 1, "delivered as an email")
+    media = {"image": "synthetic_image", "video": "deepfake_video", "audio": "vishing"}.get(kind)
+    if media:
+        add(media, 1.5, f"artifact is {kind}")
+
+    ranked = sorted(scores.items(), key=lambda kv: (-kv[1], PRIORITY.index(kv[0])))
+    if ranked[0][1] == 0:
+        default = media or "phishing"
+        return [(default, 0, [f"no specific indicators; default for a {kind or 'text'} artifact"])]
+    top = ranked[0][1]
+    keep = [ranked[0]] + [r for r in ranked[1:] if r[1] >= max(2.0, 0.4 * min(top, 20))][:2]
+    return [(k, sc, reasons[k]) for k, sc in keep]
+
+
+def assess(vector, summary, kind, artifact_text=None, ai_score=None, security_findings=0, signals=None, extra_indicators=None):
+    signals = dict(signals or {}, security=bool(security_findings) or (signals or {}).get("security"))
+    se = social_engineering(artifact_text or "", extra_indicators) if (artifact_text or extra_indicators) else None
+    ranked = infer_vectors(vector, summary, kind, artifact_text, se, signals)
+    key, _, why = ranked[0]
     v = VECTORS[key]
     out = {"vector": key, "label": v["label"], "mitre": [{"id": i, "name": n} for i, n in v["mitre"]],
-           "collect": v["collect"], "ai_role": v["ai_role"], "inferred": vector not in VECTORS}
+           "collect": v["collect"], "ai_role": v["ai_role"], "inferred": vector not in VECTORS, "reasons": why,
+           "also": [{"vector": k, "label": VECTORS[k]["label"], "reasons": r,
+                     "mitre": [{"id": i, "name": n} for i, n in VECTORS[k]["mitre"] if i not in {m[0] for m in v["mitre"]}]}
+                    for k, _, r in ranked[1:]]}
 
     if summary and summary.strip():
         cues = [label for pat, label in AI_ENABLEMENT_CUES if re.search(pat, summary.lower())]
         out["summary_cues"] = cues
         out["ai_enablement"] = "High" if len(cues) >= 3 else "Moderate" if cues else "Not indicated by the description"
 
-    se = social_engineering(artifact_text) if artifact_text else None
     out["social_engineering"] = se
 
     notes = []
     if se and ai_score is not None:
-        if se["score"] >= 40 and ai_score >= 65:
-            notes.append("High social-engineering pressure combined with strong AI-generation indicators: treat as an AI-assisted lure. Expect many per-recipient variants, so block on infrastructure (sender, URL, domain) rather than wording.")
+        lure = se["score"] >= 40 and se["lure"]
+        if lure and ai_score >= 65:
+            notes.append("Strong social-engineering indicators combined with strong AI-generation indicators: treat as an AI-assisted lure. Expect many per-recipient variants, so block on infrastructure (sender, URL, domain) rather than wording.")
+        elif lure:
+            notes.append("Social-engineering indicators are present regardless of who or what wrote it. AI-origin is secondary to the fact that this looks like a lure.")
         elif se["score"] >= 40:
-            notes.append("Social-engineering indicators are present regardless of who or what wrote it. AI-origin is secondary to the fact that this is a lure.")
+            notes.append("Pressure words are present (deadlines, payments, authority) but none of the core lure signs (credential request, payment-detail change, suspicious link, secrecy). Legitimate business mail often looks like this; verify through a known channel if unsure.")
         elif ai_score >= 65:
             notes.append("AI-generation indicators without social-engineering pressure. AI-written content is not malicious in itself; judge intent from context.")
-    if security_findings:
-        notes.append("Hidden or control characters were found. If this content will be read by an AI assistant or agent, treat it as a prompt-injection attempt and sanitise before processing.")
+    if signals.get("security"):
+        notes.append("Hidden content or instructions aimed at an AI were found. If this content will be read by an AI assistant or agent, treat it as a prompt-injection attempt and sanitise before processing.")
     out["notes"] = notes
     return out
