@@ -29,7 +29,8 @@ def _host(url):
         return ""
 
 from .core import finding
-from .text import INJECTION
+from .provenance import generator_field
+from .text import INJECTION, OPENAI, ANTHROPIC, GOOGLE
 
 FREEMAIL = {"gmail.com", "outlook.com", "hotmail.com", "yahoo.com", "aol.com", "icloud.com", "proton.me", "protonmail.com",
             "gmx.com", "mail.com", "yandex.com", "zoho.com"}
@@ -60,9 +61,12 @@ class _Html(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.stack, self.visible, self.hidden, self.white, self.links, self._a = [], [], [], [], [], None
         self.skip = 0
+        self.generator = ""
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
+        if tag == "meta" and (a.get("name") or "").lower() == "generator":
+            self.generator = (a.get("content") or "")[:256]
         if tag in ("script", "style", "head", "title"):
             self.skip += 1
             return
@@ -103,6 +107,8 @@ def html(doc):
         p.feed(doc)
     except Exception as e:  # noqa: BLE001
         out["findings"].append(finding("context", 0, "HTML parse problem", str(e)))
+    if p.generator:
+        _tool_findings("HTML generator", p.generator, out)
     out["text"] = "\n".join(p.visible)
     hidden, white = " ".join(p.hidden), " ".join(p.white)
     out["info"]["visible_words"] = len(out["text"].split())
@@ -205,23 +211,37 @@ def _pdf_string(s):
 def pdf(data):
     out = EMPTY()
     meta = {}
+    # Inspect metadata dictionaries and XML metadata streams separately from page text.
+    references = re.findall(rb"/Info\s+(\d+)\s+(\d+)\s+R\b", data)
+    dictionary = xmp = b""
+    for obj in re.finditer(rb"(?<!\d)(\d+)\s+(\d+)\s+obj\s*<<(.*?)>>\s*(stream\b|endobj)", data, re.S):
+        header = obj[3]
+        if obj[4] == b"endobj" and ((obj[1], obj[2]) in references or
+                                     (not references and re.match(rb"\s*/(?:Producer|Creator|Author|Title)\b", header))):
+            dictionary = header
+        if obj[4] == b"stream" and re.search(rb"/Type\s*/Metadata\b", header):
+            end = data.find(b"endstream", obj.end(), obj.end() + 1_000_000)
+            if end >= 0:
+                xmp = data[obj.end():end]
     for key in (b"Producer", b"Creator", b"Author", b"Title", b"CreationDate"):
-        m = re.search(rb"/" + key + rb"\s*\(((?:\\.|[^\\)])*)\)", data)
+        m = re.search(rb"/" + key + rb"\s*\(((?:\\.|[^\\)])*)\)", dictionary)
         if m:
             meta[key.decode()] = _pdf_string(m.group(1))[:120]
         else:
-            m = re.search(rb"/" + key + rb"\s*<([0-9A-Fa-f]+)>", data)
+            m = re.search(rb"/" + key + rb"\s*<([0-9A-Fa-f]+)>", dictionary)
             if m:
                 try:
                     meta[key.decode()] = _pdf_string(bytes.fromhex(m.group(1).decode()))[:120]
                 except ValueError:
                     pass
     for tag in (rb"xmp:CreatorTool", rb"pdf:Producer"):
-        m = re.search(tag + rb">([^<]{1,120})<", data)
+        m = re.search(tag + rb">([^<]{1,120})<", xmp)
         if m:
             meta.setdefault(tag.decode().split(":")[1], m.group(1).decode("utf-8", "replace"))
     out["info"]["pdf_metadata"] = meta
-    _tool_findings(" ".join(meta.values()), out)
+    for field in ("Producer", "Creator", "CreatorTool"):
+        if field in meta:
+            _tool_findings(field, meta[field], out)
 
     risky = {b"/JavaScript": "embedded JavaScript", b"/OpenAction": "action that runs on open", b"/Launch": "launch action (runs a program)",
              b"/EmbeddedFile": "embedded file", b"/AA": "automatic actions", b"/SubmitForm": "form that submits data"}
@@ -284,7 +304,8 @@ def office(data):
         "Creator": _xml_text(core, "dc:creator"), "LastModifiedBy": _xml_text(core, "cp:lastModifiedBy"),
         "Created": _xml_text(core, "dcterms:created"), "Description": _xml_text(core, "dc:description")}.items() if v}
     out["info"]["office_metadata"] = meta
-    _tool_findings(" ".join(meta.values()), out)
+    if "Application" in meta:
+        _tool_findings("Application", meta["Application"], out)
 
     if any(n.lower().endswith("vbaproject.bin") for n in names):
         out["signals"]["macros"] = True
@@ -324,11 +345,13 @@ def office(data):
     return out
 
 
-def _tool_findings(meta_text, out):
+def _tool_findings(field, meta_text, out):
+    out["findings"].extend(generator_field(field, meta_text))
     if re.search(AI_DOC_TOOLS, meta_text, re.I):
         tool = re.search(AI_DOC_TOOLS, meta_text, re.I).group(0)
+        family = {"chatgpt": OPENAI, "claude": ANTHROPIC, "gemini": GOOGLE}.get(tool.lower())
         out["findings"].append(finding("provenance", 3.5, f"Document metadata names an AI tool: {tool}",
-                                       f"Producer / creator metadata: \"{meta_text[:150]}\". Unsigned and editable, but rarely added by accident."))
+                                       f"{field}: \"{meta_text[:150]}\". Unsigned generator claim.", {family: 4} if family else {}))
     if re.search(SCRIPT_LIBS, meta_text, re.I):
         lib = re.search(SCRIPT_LIBS, meta_text, re.I).group(0)
         out["indicators"].append({"label": "Generated by a script library", "detail": f"{lib} - common for automated invoice or document fraud, "

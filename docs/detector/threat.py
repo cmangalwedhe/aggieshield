@@ -1,11 +1,8 @@
 """Threat-vector context: which attack(s) the evidence fits, social-engineering indicators,
 and framework mapping.
 
-The vector is inferred from three sources and every reason is reported:
-  * the analyst's incident summary (keywords),
-  * the artifact's own content (payment requests, credential requests, QR codes, call-back
-    numbers, hidden instructions, macros ...), and
-  * the artifact type (image / video / audio / email / document).
+The vector is inferred from analyst context and observations from individual artifacts.
+A file's delivery format alone does not establish an attack.
 An incident can fit more than one vector (an AI-written BEC email with a cloned-voice follow-up),
 so a primary vector plus up to two secondary ones are returned.
 
@@ -64,7 +61,7 @@ VECTORS = {
     },
     "vishing": {
         "label": "Vishing / voice-clone call",
-        "summary": [r"vish", r"\bvoice\b", r"phone call|\bcalled\b|\bcall\b", r"voicemail", r"\baudio\b", r"clone", r"sounded like"],
+        "summary": [r"vish", r"\bvoice\b", r"phone call|\bcalled\b|\bcall\b", r"voicemail", r"\baudio\b", r"clone", r"sounded (exactly |just )?like"],
         "mitre": [("T1566.004", "Spearphishing Voice"), ("T1656", "Impersonation"), AI_CAP],
         "collect": ["Call recording or voicemail file (original, not re-recorded)", "Caller ID / SIP headers", "A known-genuine sample of the impersonated voice"],
         "ai_role": "A few seconds of public audio is enough for a convincing clone; real-time voice conversion lets an operator hold a live conversation.",
@@ -116,6 +113,13 @@ VECTORS = {
 # On equal scores, prefer the more specific vector.
 PRIORITY = ["prompt_injection", "quishing", "callback", "bec", "fake_candidate", "smishing", "deepfake_video",
             "vishing", "malicious_code", "synthetic_image", "disinformation", "phishing"]
+
+# A media word ("video", "call", "photo") only counts toward deepfake / synthetic image / vishing when the
+# description also reports something wrong with it, or an attack around it.
+MEDIA_ANOMALY = (r"deepfake|synthetic|forg(ed|ery)|fake|impersonat|clone|sounded (exactly |just )?like|didn'?t sound like|glitch"
+                 r"|lip.?sync|fraud|invoice|wire transfer|gift cards?|vish|(looked|seemed|was|felt) (off|wrong|weird|strange|unnatural|fake|robotic)"
+                 r"|unnatural|robotic|froze|frozen|flicker|blink|odd (pauses|lighting|movements?)")
+EXPLICIT_ATTACK = r"phish|vish|fraud|jailbreak|prompt injection|deepfake|impersonat|forg(ed|ery)|clone|malware|ransomware|disinfo|misinfo|fake |unpaid toll|^bec$"
 
 AI_ENABLEMENT_CUES = [
     (r"perfect (grammar|english|spelling)|no (typos|spelling mistakes)|well[- ]written|flawless", "Unusually polished language"),
@@ -195,8 +199,8 @@ def _hits(patterns, text):
     return [m.group(0) for p in patterns for m in [re.search(p, text)] if m]
 
 
-def infer_vectors(vector, summary, kind, text, se, signals):
-    """Return [(key, score, reasons)] sorted best first."""
+def vector_scores(vector, summary, text, se, signals):
+    """Collect supporting observations from one source."""
     scores = {k: 0.0 for k in VECTORS}
     reasons = {k: [] for k in VECTORS}
 
@@ -209,7 +213,10 @@ def infer_vectors(vector, summary, kind, text, se, signals):
     s = (summary or "").lower()
     for k, v in VECTORS.items():
         h = _hits(v["summary"], s)
-        if h:
+        if k in ("deepfake_video", "synthetic_image", "vishing") and not re.search(
+                MEDIA_ANOMALY, s):
+            continue
+        if h and (len(h) >= 2 or any(re.search(EXPLICIT_ATTACK, hit) for hit in h)):
             add(k, 2 * len(h), "summary mentions " + ", ".join(f"\"{x}\"" for x in h[:3]))
 
     low = (text or "").lower()
@@ -217,7 +224,7 @@ def infer_vectors(vector, summary, kind, text, se, signals):
     if low:
         if "Change of payment details" in labels:
             add("bec", 5, "asks to change payment details")
-        if "Payment or financial request" in labels:
+        if "Payment or financial request" in labels and se["lure"]:
             add("bec", 2.5 + (1 if "Authority / brand impersonation cue" in labels else 0) + (1.5 if "Secrecy request" in labels else 0),
                 "requests a payment" + (" from an authority figure" if "Authority / brand impersonation cue" in labels else "")
                 + (" and asks for secrecy" if "Secrecy request" in labels else ""))
@@ -225,41 +232,42 @@ def infer_vectors(vector, summary, kind, text, se, signals):
             add("phishing", 3, "asks for credentials or identity details")
         if "Suspicious link" in labels or "Link text / target mismatch" in labels:
             add("phishing", 2, "contains a suspicious link")
-        if re.search(QR, low):
+        if re.search(QR, low) and (labels & {"Credential or identity request", "Suspicious link", "Urgency / time pressure", "Payment or financial request"} or re.search(r"mfa|re-register", low)):
             add("quishing", 6, "tells the reader to scan a QR code")
         if re.search(PHONE, low) and re.search(CALLBACK, low):
             add("callback", 6, "gives a phone number and asks the reader to call it")
-        if re.search(SMS_LURE, low) and len(low.split()) < 90:
+        if re.search(SMS_LURE, low) and len(low.split()) < 90 and (se["lure"] or re.search(r"unpaid toll|reply y\b", low)):
             add("smishing", 3, "short delivery / toll style message")
-        if len(re.findall(HIRING, low)) >= 2:
+        if re.search(HIRING, low) and re.search(r"fake identit|impersonat|face.?swap|forged", low):
             add("fake_candidate", 2, "hiring / interview content")
-        if re.search(CODE, low):
+        if re.search(CODE, low) and (se["lure"] or re.search(r"encodedcommand|frombase64string|curl .*\| *(ba)?sh", low)):
             add("malicious_code", 4, "contains script or command-line code")
     if signals.get("security"):
         add("prompt_injection", 6, "hidden characters or instructions aimed at an AI reader")
-    if signals.get("macros"):
-        add("malicious_code", 4, "document contains macros")
-    if signals.get("email"):
-        add("phishing", 1, "delivered as an email")
-    media = {"image": "synthetic_image", "video": "deepfake_video", "audio": "vishing"}.get(kind)
-    if media:
-        add(media, 1.5, f"artifact is {kind}")
+    if signals.get("macros") and (signals.get("security") or (se or {}).get("lure")):
+        add("malicious_code", 4, "active document content accompanies a lure or hidden instructions")
+    if labels & {"Phishing-framework mailer header", "Display-name spoofing"}:
+        add("phishing", 3, "email headers indicate spoofing or a phishing tool")
+    return [(k, scores[k], reasons[k]) for k in scores if scores[k]]
 
+
+def rank(scores_by_source):
+    scores, reasons = {}, {}
+    for source, candidates in scores_by_source:
+        for key, points, observations in candidates:
+            scores[key] = scores.get(key, 0) + points
+            reasons.setdefault(key, []).extend(f"{source}: {why}" if source else why for why in observations)
     ranked = sorted(scores.items(), key=lambda kv: (-kv[1], PRIORITY.index(kv[0])))
-    if ranked[0][1] == 0:
-        default = media or "phishing"
-        return [(default, 0, [f"no specific indicators; default for a {kind or 'text'} artifact"])]
+    if not ranked:
+        return [("unknown", 0, ["Insufficient attack-specific evidence."])]
     top = ranked[0][1]
     keep = [ranked[0]] + [r for r in ranked[1:] if r[1] >= max(2.0, 0.4 * min(top, 20))][:2]
     return [(k, sc, reasons[k]) for k, sc in keep]
 
 
-def assess(vector, summary, kind, artifact_text=None, ai_score=None, security_findings=0, signals=None, extra_indicators=None):
-    signals = dict(signals or {}, security=bool(security_findings) or (signals or {}).get("security"))
-    se = social_engineering(artifact_text or "", extra_indicators) if (artifact_text or extra_indicators) else None
-    ranked = infer_vectors(vector, summary, kind, artifact_text, se, signals)
+def assessment(ranked, vector="auto", summary="", se=None, ai_score=None, security=False):
     key, _, why = ranked[0]
-    v = VECTORS[key]
+    v = VECTORS.get(key, {"label": "Insufficient evidence for an attack", "mitre": [], "collect": [], "ai_role": ""})
     out = {"vector": key, "label": v["label"], "mitre": [{"id": i, "name": n} for i, n in v["mitre"]],
            "collect": v["collect"], "ai_role": v["ai_role"], "inferred": vector not in VECTORS, "reasons": why,
            "also": [{"vector": k, "label": VECTORS[k]["label"], "reasons": r,
@@ -275,7 +283,7 @@ def assess(vector, summary, kind, artifact_text=None, ai_score=None, security_fi
 
     notes = []
     if se and ai_score is not None:
-        lure = se["score"] >= 40 and se["lure"]
+        lure = key != "unknown" and se["score"] >= 40 and se["lure"]
         if lure and ai_score >= 65:
             notes.append("Strong social-engineering indicators combined with strong AI-generation indicators: treat as an AI-assisted lure. Expect many per-recipient variants, so block on infrastructure (sender, URL, domain) rather than wording.")
         elif lure:
@@ -284,7 +292,7 @@ def assess(vector, summary, kind, artifact_text=None, ai_score=None, security_fi
             notes.append("Pressure words are present (deadlines, payments, authority) but none of the core lure signs (credential request, payment-detail change, suspicious link, secrecy). Legitimate business mail often looks like this; verify through a known channel if unsure.")
         elif ai_score >= 65:
             notes.append("AI-generation indicators without social-engineering pressure. AI-written content is not malicious in itself; judge intent from context.")
-    if signals.get("security"):
+    if security:
         notes.append("Hidden content or instructions aimed at an AI were found. If this content will be read by an AI assistant or agent, treat it as a prompt-injection attempt and sanitise before processing.")
     out["notes"] = notes
     return out

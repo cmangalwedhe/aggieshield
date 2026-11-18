@@ -139,7 +139,7 @@ $("#form").addEventListener("submit", async (ev) => {
 const TIER = { provenance: ["prov", "Provenance"], artifact: ["arti", "Artifact"], classifier: ["clf", "Classifier"], stylometric: ["styl", "Style"], forensic: ["fore", "Signal"], context: ["cont", "Note"] };
 const tone = (s) => (s >= 65 ? "c-ai" : s >= 40 ? "c-mid" : "c-human");
 
-function artifactCard(a) {
+function artifactCard(a, showAttack) {
   const attr = a.attribution.length
     ? a.attribution.map((m) => `<div class="attr${m.model === "Unattributed" ? " unk" : ""}"><span>${esc(m.model)}</span><span class="pct">${m.share}%</span><div class="bar"><i style="width:${m.share}%"></i></div><span class="basis">Basis: ${esc(m.basis)}</span></div>`).join("")
     : `<p class="none">${a.score >= 40 ? "No model-specific signal found. The evidence does not point to a particular generator." : "Not applicable: no meaningful evidence of AI generation."}</p>`;
@@ -160,31 +160,32 @@ function artifactCard(a) {
         <div class="meter"><i style="left:${a.score}%"></i></div>
         <div class="conf">Evidence strength: <b>${esc(a.confidence)}</b>${a.confidence === "Low" ? " · heuristics only, treat as a lead and not a finding" : ""}</div></div>
     </div>
-    <h4>Likely source model</h4>${attr}
+    <h4>Likely model family · evidence share</h4>${attr}
+    ${showAttack ? threatCard(a.threat, a.name) : ""}
     <h4>Evidence (log-odds weight)</h4>${finds}
     <h4>Invisible watermarks</h4>${wm}
     ${info ? `<h4>Extracted details</h4><div class="kv">${info}</div>` : ""}
   </article>`;
 }
 
-function threatCard(t) {
+function threatCard(t, source = t.source) {
   const se = t.social_engineering;
   return `<article class="panel card threat">
-    <span class="kind">Threat context${t.inferred ? " · auto-detected" : ""}</span>
+    <span class="kind">Attack fit · ${source ? esc(source) : "Incident"}${!t.inferred ? " · analyst selected" : ""}</span>
     <h3>${esc(t.label)}</h3>
     <p class="why">Why: ${esc(t.reasons.join("; "))}</p>
     ${t.also.length ? `<div class="also"><b>Also consistent with:</b>${t.also.map((x) => `<div><span class="pill t-styl">${esc(x.label)}</span> ${esc(x.reasons.join("; "))}${x.mitre.length ? ` · <span class="mitre">${x.mitre.map((m) => esc(m.id)).join(", ")}</span>` : ""}</div>`).join("")}</div>` : ""}
     ${t.notes.map((n) => `<div class="note">${esc(n)}</div>`).join("")}
     <div class="cols">
-      <div><h4>How AI is used in this vector</h4><p class="none">${esc(t.ai_role)}</p>
+      <div>${t.ai_role ? `<h4>How AI is used in this vector</h4><p class="none">${esc(t.ai_role)}</p>` : ""}
         ${t.ai_enablement ? `<h4>From your summary</h4><p class="none">AI-enablement: <b style="color:var(--text)">${esc(t.ai_enablement)}</b>${t.summary_cues.length ? " · cues: " + esc(t.summary_cues.join(", ")) : ""}. A description is not evidence; submit the artifact to test it.</p>` : ""}
-        <h4>Framework mapping</h4><ul>${t.mitre.map((m) => `<li><span class="mitre">${esc(m.id)}</span>${esc(m.name)}</li>`).join("")}</ul></div>
+        ${t.mitre.length ? `<h4>Framework mapping</h4><ul>${t.mitre.map((m) => `<li><span class="mitre">${esc(m.id)}</span>${esc(m.name)}</li>`).join("")}</ul>` : ""}</div>
       <div>${se ? `<h4>Social-engineering pressure: <span class="${tone(se.score)}">${se.score}/100</span></h4>${se.indicators.length ? `<ul>${se.indicators.map((i) => `<li><b>${esc(i.label)}</b>: ${esc(i.detail)}</li>`).join("")}</ul>` : `<p class="none">No pressure tactics or suspicious links detected.</p>`}` : ""}
-        <h4>Evidence to collect</h4><ul>${t.collect.map((c) => `<li>${esc(c)}</li>`).join("")}</ul></div>
+        ${t.collect.length ? `<h4>Evidence to collect</h4><ul>${t.collect.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}</div>
     </div>
   </article>`;
 }
 
 function render(d) {
-  $("#results").innerHTML = d.artifacts.map(artifactCard).join("") + threatCard(d.threat);
+  $("#results").innerHTML = threatCard(d.threat) + d.artifacts.map((a) => artifactCard(a, !d.threat.source)).join("");
 }
