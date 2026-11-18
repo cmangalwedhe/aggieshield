@@ -24,7 +24,7 @@ TIER_ORDER = ["provenance", "artifact", "classifier", "stylometric", "forensic",
 TIER_BASIS = {
     "provenance": "High - embedded provenance / generator metadata claim",
     "artifact": "Medium-High - model-specific output artifact",
-    "classifier": "Low-Medium - trained classifier (see its measured accuracy)",
+    "classifier": "Medium - trained classifier above its calibrated confidence (see its measured precision)",
     "stylometric": "Low - stylistic resemblance only",
     "forensic": "Low - signal statistics only",
 }
@@ -94,7 +94,7 @@ def attribute(findings):
                 continue
             points[model] = points.get(model, 0.0) + pts
             # weak hints (<3 pts) from a hard tier only count as a stylistic resemblance
-            tier = f["tier"] if pts >= 3 or f["tier"] in ("classifier", "stylometric", "forensic") else "stylometric"
+            tier = f["tier"] if pts >= 3 or f["tier"] in ("stylometric", "forensic") else "stylometric"
             cur = best_tier.get(model)
             if cur is None or TIER_ORDER.index(tier) < TIER_ORDER.index(cur):
                 best_tier[model] = tier
