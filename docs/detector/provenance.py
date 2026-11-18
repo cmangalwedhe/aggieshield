@@ -208,6 +208,9 @@ def _source_type(value):
     return value.rstrip("/").rsplit("/", 1)[-1].lower() if isinstance(value, str) else ""
 
 
+UNRESOLVED_AGENT = "an unresolved software agent"
+
+
 def _manifest_facts(manifest):
     """(claim generator names, [(action, software agent, source type)]) from one manifest node."""
     generators, actions = [], []
@@ -225,10 +228,21 @@ def _manifest_facts(manifest):
             for assertion in child["children"]:
                 if assertion["label"].split("__")[0] in ("c2pa.actions", "c2pa.actions.v2"):
                     body = _decode(assertion["content"])
-                    for a in (body or {}).get("actions", []) if isinstance(body, dict) else []:
-                        if isinstance(a, dict) and isinstance(a.get("action"), str):
-                            actions.append((a["action"], _agent_name(a.get("softwareAgent")),
-                                            _source_type(a.get("digitalSourceType"))))
+                    if not isinstance(body, dict):
+                        continue
+                    # C2PA 2.x actions may name their tool by index into this assertion's softwareAgents list.
+                    agents = body.get("softwareAgents") if isinstance(body.get("softwareAgents"), list) else []
+                    for a in body.get("actions", []) if isinstance(body.get("actions"), list) else []:
+                        if not (isinstance(a, dict) and isinstance(a.get("action"), str)):
+                            continue
+                        agent = _agent_name(a.get("softwareAgent"))
+                        index = a.get("softwareAgentIndex")
+                        if not agent and index is not None:
+                            valid = isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(agents)
+                            # An index that does not resolve still means "a tool was named": record it as unknown
+                            # so nothing (such as the claim generator) is substituted for it.
+                            agent = (_agent_name(agents[index]) if valid else "") or UNRESOLVED_AGENT
+                        actions.append((a["action"], agent, _source_type(a.get("digitalSourceType"))))
     return list(dict.fromkeys(generators)), actions
 
 
@@ -282,46 +296,47 @@ def scan(data: bytes):
     notes = ((f" History: {'; '.join(history[:4])}." if history else "")
              + " Signature not validated locally - confirm with c2patool or contentcredentials.org/verify.")
 
-    def tools(entries):
-        """Named AI tools: the action's own agent, else the claim generator that wrote this manifest."""
-        source = [g for _, g, _ in entries if g] or generators
-        return sorted({v for s in source for v in _ai_vendors(s)})
+    def agent_vendors(entries):
+        """AI tools named by the actions themselves (inline or indexed softwareAgent). Never the claim generator."""
+        return sorted({v for _, g, _ in entries if g for v in _ai_vendors(g)})
+
+    written_by = f" Manifest written by: {'; '.join(generators)[:100]}." if generators else ""
 
     if created_ai:
-        vendors = tools(created_ai)
+        vendors, points, basis = agent_vendors(created_ai), 6, "named by the creation action itself"
+        if not vendors and not any(g for _, g, _ in created_ai):
+            # The action names no tool at all; the claim generator wrote this manifest when the asset was
+            # created, so it is a weaker, labelled fallback. A named agent always takes precedence.
+            vendors, points = sorted({v for s in generators for v in _ai_vendors(s)}), 4
+            basis = "from the claim generator (the app that wrote this manifest); the action names no tool"
         findings.append(finding(
             "provenance", 6.0, "C2PA Content Credentials record AI generation",
             "The active manifest's c2pa.created action asserts digitalSourceType = trainedAlgorithmicMedia (created entirely "
-            "by a trained generative model). " + (f"Generating tool: {', '.join(vendors)}." if vendors
-                                                  else "No known AI tool is named by that action or the claim generator.") + notes,
-            {v: 6 for v in vendors}))
+            "by a trained generative model). " + (f"Generating tool: {', '.join(vendors)} ({basis})." if vendors
+                                                  else "The generating tool is not identified.") + written_by + notes,
+            {v: points for v in vendors}))
     elif edited_ai:
-        vendors = tools([x for x in edited_ai if x[1]])  # only an agent on the edit itself names the edit tool
+        vendors = agent_vendors(edited_ai)  # only an agent on the edit itself names the edit tool
         info["c2pa_ai_edit_tool"] = vendors
         findings.append(finding(
-            "provenance", 4.5, "C2PA Content Credentials record an AI edit" + (f" made with {', '.join(vendors)}" if vendors else ""),
+            "provenance", 4.5, "C2PA Content Credentials record an AI edit"
+            + (f" made with {', '.join(vendors)}" if vendors else "; editing tool unknown"),
             "An edit in the active manifest asserts digitalSourceType = compositeWithTrainedAlgorithmicMedia: part of the asset "
-            "was generated or altered by a generative model"
-            + (f" using {', '.join(vendors)}" if vendors else "") + ". The model that produced the original asset is not "
-            "stated, so no model family is attributed." + (" The original was recorded as a camera capture." if capture else "")
-            + notes))  # no attribution points: an edit tool is not the asset's author
+            "was generated or altered by a generative model" + (f" using {', '.join(vendors)}" if vendors else "")
+            + ". The model that produced the original asset is not stated, so no model family is attributed."
+            + (" The original was recorded as a camera capture." if capture else "") + written_by + notes))
     elif capture:
         findings.append(finding(
             "provenance", -2.5, "C2PA Content Credentials record camera capture",
             f"The active manifest's c2pa.created action asserts digitalSourceType = {capture[0][2]}, how C2PA cameras and "
-            "phones label real captures." + notes))
-    elif created and (vendors := tools(created)):
-        # Some generators record only "created" without a source type; the creating tool still counts.
-        findings.append(finding(
-            "provenance", 4.0, "C2PA manifest records creation by an AI tool",
-            f"The active manifest's c2pa.created action was performed by {', '.join(vendors)}, though no AI "
-            "digitalSourceType is stated." + notes, {v: 4 for v in vendors}))
+            "phones label real captures." + written_by + notes))
     else:
+        # A creation record without an AI source type is not evidence of AI, whoever wrote the manifest.
         findings.append(finding(
             "context", 0, "Content Credentials present",
-            ("No creation or edit in the active manifest asserts generative AI or names a known generator. "
-             if generators or actions else "The manifest's claim and actions could not be decoded. ")
-            + "C2PA is also used by cameras and editors, so its presence alone is not evidence of AI." + notes))
+            ("No action in the active manifest asserts generative AI. " if generators or actions
+             else "The manifest's claim and actions could not be decoded. ")
+            + "C2PA is also used by cameras and editors, so its presence alone is not evidence of AI." + written_by + notes))
     return findings, info
 
 
