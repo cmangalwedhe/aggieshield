@@ -1,5 +1,7 @@
 """Inspect bounded JUMBF metadata and generator tags supplied by file parsers."""
+import json
 import re
+
 from .core import finding
 
 # Generator names accepted in software and encoder fields.
@@ -37,52 +39,152 @@ C2PA_VENDORS = [
     (rb"Ideogram", "Ideogram"),
     (rb"Leonardo\.?[Aa][Ii]", "Leonardo AI"),
 ]
-def _read_string(buf, i):
-    """Read the string value that starts at buf[i]: a JSON ``": "value"`` or a CBOR text string."""
-    m = re.match(rb'"?\s*:\s*"((?:\\.|[^"\\]){1,200})"', buf[i:i + 260])
-    if m:
-        return m.group(1)
-    if i >= len(buf):
-        return None
+# ---------------------------------------------------------------- C2PA ---
+# The manifest is decoded as a structure (CBOR, as real manifests use, or JSON) and each fact is read
+# from the field that states it. Text that merely appears nearby (titles, ingredients, certificates)
+# never names a generator or asserts AI generation.
+
+def _cbor(buf, i, depth=0):
+    """Decode one CBOR data item at buf[i]. Returns (value, next index); raises ValueError if invalid."""
+    if depth > 24 or i >= len(buf):
+        raise ValueError("cbor")
     head = buf[i]
-    if 0x60 <= head <= 0x77:  # CBOR text string, length in the header byte
-        n, start = head - 0x60, i + 1
-    elif head == 0x78 and i + 1 < len(buf):
-        n, start = buf[i + 1], i + 2
-    elif head == 0x79 and i + 2 < len(buf):
-        n, start = int.from_bytes(buf[i + 1:i + 3], "big"), i + 3
-    else:
-        return None
-    return buf[start:start + n] if 0 < n <= 256 else None
+    major, info = head >> 5, head & 31
+    i += 1
+    if info < 24:
+        n = info
+    elif info in (24, 25, 26, 27):
+        width = 1 << (info - 24)
+        if i + width > len(buf):
+            raise ValueError("cbor")
+        n = int.from_bytes(buf[i:i + width], "big")
+        i += width
+    else:  # indefinite lengths and reserved values are not used by C2PA
+        raise ValueError("cbor")
+    if major in (0, 1):
+        return (n if major == 0 else -1 - n), i
+    if major in (2, 3):
+        if n > len(buf) - i:
+            raise ValueError("cbor")
+        raw = buf[i:i + n]
+        return (raw.decode("utf-8") if major == 3 else raw), i + n
+    if major == 4:
+        if n > 4096:
+            raise ValueError("cbor")
+        items = []
+        for _ in range(n):
+            value, i = _cbor(buf, i, depth + 1)
+            items.append(value)
+        return items, i
+    if major == 5:
+        if n > 1024:
+            raise ValueError("cbor")
+        out = {}
+        for _ in range(n):
+            key, i = _cbor(buf, i, depth + 1)
+            value, i = _cbor(buf, i, depth + 1)
+            if isinstance(key, (dict, list)):
+                raise ValueError("cbor")
+            out[key] = value
+        return out, i
+    if major == 6:  # tag: keep the tagged item
+        return _cbor(buf, i, depth + 1)
+    return {20: False, 21: True}.get(info), i  # simple values and floats; their value is not needed
 
 
-def _generator_values(region):
-    """String values of the manifest fields that name the producing tool.
-
-    claim_generator (a string), claim_generator_info[].name, and an action's softwareAgent (a string,
-    or a map with a name). Only the value itself is returned, never surrounding text.
-    """
-    values = []
-    for m in re.finditer(rb"claim_generator(?!_info)|softwareAgent|claim_generator_info", region):
-        value = None if m.group(0) == b"claim_generator_info" else _read_string(region, m.end())
-        if value is None:  # map or array of maps: take its "name" entry
-            n = re.search(rb'"?name', region[m.end():m.end() + 64])
-            value = _read_string(region, m.end() + n.end()) if n else None
-        if value:
-            values.append(value)
-    return values
+_KEYS = ("claim_generator", "claim_generator_info", "actions")
 
 
-def _c2pa_vendors(region):
-    """(vendors named in generator field values, vendors only mentioned elsewhere in the manifest).
+def _structures(region):
+    """Maps decoded from the manifest that hold claim or action fields."""
+    found = []
+    # CBOR: a map that starts shortly before one of the keys and contains it
+    for key in _KEYS:
+        enc = bytes([0x60 + len(key)]) + key.encode()
+        for m in re.finditer(re.escape(enc), region):
+            for back in range(1, 10):
+                start = m.start() - back
+                if start < 0 or not (0xA1 <= region[start] <= 0xB7 or region[start] in (0xB8, 0xB9)):
+                    continue
+                try:
+                    value, _ = _cbor(region, start)
+                except (ValueError, IndexError, UnicodeDecodeError):
+                    continue
+                if isinstance(value, dict) and key in value:
+                    found.append(value)
+                    break
+    # JSON (used by some tools and by c2patool reports)
+    text = region.decode("utf-8", "replace")
+    decoder, pos, tries = json.JSONDecoder(), 0, 0
+    while tries < 200:
+        start = text.find("{", pos)
+        if start < 0:
+            break
+        tries += 1
+        try:
+            value, end = decoder.raw_decode(text, start)
+        except ValueError:
+            pos = start + 1
+            continue
+        if isinstance(value, dict):
+            found.append(value)
+        pos = end
+    return found
 
-    Only the first list attributes the asset. A vendor that appears in a title, an ingredient, a
-    certificate or free text is reported for information but never names the model.
-    """
-    values = b" | ".join(_generator_values(region))
-    named = [label for pat, label in C2PA_VENDORS if re.search(pat, values)]
-    mentioned = [label for pat, label in C2PA_VENDORS if label not in named and re.search(pat, region)]
-    return named, mentioned, values.decode("utf-8", "replace")[:160]
+
+def _walk(obj, visit):
+    if isinstance(obj, dict):
+        visit(obj)
+        for v in obj.values():
+            _walk(v, visit)
+    elif isinstance(obj, list):
+        for v in obj:
+            _walk(v, visit)
+
+
+def _agent_name(agent):
+    if isinstance(agent, str):
+        return agent
+    if isinstance(agent, dict) and isinstance(agent.get("name"), str):
+        return agent["name"]
+    return ""
+
+
+def _source_type(value):
+    return value.rstrip("/").rsplit("/", 1)[-1].lower() if isinstance(value, str) else ""
+
+
+def _manifest_facts(region):
+    """claim generator names, and actions as (action, software agent, digital source type)."""
+    generators, actions = [], []
+
+    def visit(d):
+        if isinstance(d.get("claim_generator"), str):
+            generators.append(d["claim_generator"])
+        info = d.get("claim_generator_info")
+        for entry in ([info] if isinstance(info, dict) else info if isinstance(info, list) else []):
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+                generators.append(entry["name"])
+        if isinstance(d.get("actions"), list):
+            for a in d["actions"]:
+                if isinstance(a, dict) and isinstance(a.get("action"), str):
+                    actions.append((a["action"], _agent_name(a.get("softwareAgent")), _source_type(a.get("digitalSourceType"))))
+
+    for s in _structures(region):
+        _walk(s, visit)
+    return list(dict.fromkeys(generators)), list(dict.fromkeys(actions))
+
+
+def _vendors(text):
+    return [label for pat, label in C2PA_VENDORS if re.search(pat, text.encode("utf-8", "replace"))]
+
+
+GENERATIVE_PRODUCT = r"Imagen|Gemini|Veo[ \-]?\d|Nano Banana|Microsoft Designer|Bing Image Creator"
+
+
+def _ai_vendors(text):
+    """Vendors in a generator string, ignoring bare Google / Microsoft (also cameras, editors and CAs)."""
+    return [v for v in _vendors(text) if not v.startswith(("Google", "Microsoft")) or re.search(GENERATIVE_PRODUCT, text)]
 
 
 AI_SOURCE_TYPES = {
@@ -90,6 +192,7 @@ AI_SOURCE_TYPES = {
     "compositewithtrainedalgorithmicmedia": "edited / composited using a generative model",
 }
 CAPTURE_SOURCE_TYPES = {"digitalcapture", "computationalcapture", "negativefilm", "positivefilm", "print"}
+CREATE = ("c2pa.created",)
 
 
 def scan(data: bytes):
@@ -97,7 +200,6 @@ def scan(data: bytes):
     findings, info = [], {}
 
     # Bound the scan to a length-delimited JUMBF superbox with a description box.
-    # Its presence alone cannot identify a signer or a generating model.
     region = b""
     for marker in re.finditer(b"jumb....jumd", data, re.S):
         offset = marker.start()
@@ -108,46 +210,63 @@ def scan(data: bytes):
         if size >= 20 and end <= len(data) and b"c2pa" in data[offset + 8:min(end, offset + 128)]:
             region = data[offset + 4:end]
             break
-    has_c2pa = bool(region)
-    source_types = {m.lower().decode() for m in re.findall(rb"digitalsourcetype/([A-Za-z]+)", region, re.I)}
-    ai_types = source_types & set(AI_SOURCE_TYPES)
-    capture_types = source_types & CAPTURE_SOURCE_TYPES
-    info.update(c2pa=has_c2pa, digitalSourceType=sorted(source_types))
-    vendors, mentioned, gen_text = _c2pa_vendors(region) if has_c2pa else ([], [], "")
-    if has_c2pa:
-        info["c2pa_generator"] = gen_text
-        info["c2pa_vendors"] = vendors
-    where = f"the manifest's generator field (\"{gen_text}\")"
-    also = (f" The manifest also mentions {', '.join(mentioned)} outside its generator fields; that is not used to name the "
-            "model." if mentioned else "")
-    if has_c2pa and ai_types:
+    info["c2pa"] = bool(region)
+    if not region:
+        return findings, info
+
+    generators, actions = _manifest_facts(region)
+    info.update(c2pa_generator=generators, c2pa_actions=[f"{a}{' by ' + g if g else ''}{' (' + t + ')' if t else ''}"
+                                                          for a, g, t in actions][:12])
+    info["digitalSourceType"] = sorted({t for _, _, t in actions if t})
+    created_ai = [(a, g, t) for a, g, t in actions if a in CREATE and t == "trainedalgorithmicmedia"]
+    edited_ai = [(a, g, t) for a, g, t in actions if t == "compositewithtrainedalgorithmicmedia"]
+    created = [(a, g, t) for a, g, t in actions if a in CREATE]
+    capture = [(a, g, t) for a, g, t in created if t in CAPTURE_SOURCE_TYPES]
+    history = [f"{a.replace('c2pa.', '')} with {g}" for a, g, t in actions if g and a not in CREATE and t not in AI_SOURCE_TYPES]
+    other = sorted({v for v in _vendors(region.decode("latin-1")) if v not in _ai_vendors(" ".join(generators + [g for _, g, _ in actions]))})
+    notes = ((f" Editing history: {'; '.join(history[:4])}." if history else "")
+             + (f" The manifest also mentions {', '.join(other)} outside its generator and action fields; that does not "
+                "name the model." if other else "") + " Signature not validated locally - confirm with c2patool or "
+               "contentcredentials.org/verify.")
+
+    def tool_of(entries):
+        """The agent of the action itself, else the claim generator (the app that wrote this claim)."""
+        agents = [g for _, g, _ in entries if g]
+        source = agents or generators
+        return source, sorted({v for s in source for v in _ai_vendors(s)})
+
+    if created_ai:
+        source, vendors = tool_of(created_ai)
         findings.append(finding(
-            "provenance", 6.0, "C2PA Content Credentials declare AI generation",
-            f"A C2PA manifest is embedded and asserts digitalSourceType = {', '.join(sorted(ai_types))} "
-            f"({AI_SOURCE_TYPES[sorted(ai_types)[0]]}). "
-            + (f"Tool named in {where}: {', '.join(vendors)}. " if vendors
-               else "Its generator field names no known AI tool" + (f" (\"{gen_text}\")" if gen_text else "") + ". ")
-            + also.lstrip() + (" " if also else "")
-            + "Signature not validated locally - confirm with c2patool or contentcredentials.org/verify.",
-            {v: 6 for v in vendors} if not capture_types else {}))
-    elif has_c2pa and capture_types and not ai_types:
+            "provenance", 6.0, "C2PA Content Credentials record AI generation",
+            "A c2pa.created action asserts digitalSourceType = trainedAlgorithmicMedia (created entirely by a trained "
+            "generative model). " + (f"Generating tool: {', '.join(vendors)} (from \"{'; '.join(source)[:100]}\"). " if vendors
+                                     else "No known AI tool is named by that action or the claim generator. ") + notes.strip(),
+            {v: 6 for v in vendors}))
+    elif edited_ai:
+        source, vendors = tool_of(edited_ai)
         findings.append(finding(
-            "provenance", -2.5, "C2PA Content Credentials declare camera capture",
-            f"Manifest asserts digitalSourceType = {', '.join(sorted(capture_types))}. "
-            "This is how C2PA-enabled cameras and phones label real captures. Signature not validated locally."))
-    elif has_c2pa and (named := [v for v in vendors if not v.startswith(("Google", "Microsoft")) or re.search(
-            r"Imagen|Gemini|Veo[ \-]?\d|Nano Banana|Microsoft Designer|Bing Image Creator", gen_text)]):
-        # Without an AI source type, "Google" / "Microsoft" alone may be a phone camera or an editor,
-        # so they only count when one of their generative products is named.
+            "provenance", 4.5, "C2PA Content Credentials record an AI edit",
+            "An action asserts digitalSourceType = compositeWithTrainedAlgorithmicMedia: part of the asset was generated "
+            "or altered by a generative model. " + (f"Tool that made the edit: {', '.join(vendors)}. " if vendors else "")
+            + notes.strip(), {v: 4 for v in vendors}))
+    elif capture:
         findings.append(finding(
-            "provenance", 4.5, "C2PA manifest names an AI generator",
-            f"A C2PA manifest is present and {where} names {', '.join(named)}, but no AI digitalSourceType was found "
-            "(some generators record only created / converted actions). Signature not validated locally.",
-            {v: 5 for v in named}))
-    elif has_c2pa:
-        findings.append(finding("context", 0, "Content Credentials present",
-                                "A manifest was found but nothing in it asserts generative AI or names a known generator. "
-                                "C2PA is also used by cameras and editors, so its presence alone is not evidence of AI." + also))
+            "provenance", -2.5, "C2PA Content Credentials record camera capture",
+            f"A c2pa.created action asserts digitalSourceType = {capture[0][2]}, how C2PA cameras and phones label real "
+            "captures." + notes))
+    elif created and (vendors := tool_of(created)[1]):
+        # Some generators record only "created" without a source type; the creating tool still counts.
+        findings.append(finding(
+            "provenance", 4.0, "C2PA manifest records creation by an AI tool",
+            f"A c2pa.created action was performed by {', '.join(vendors)}, though no AI digitalSourceType is stated." + notes,
+            {v: 4 for v in vendors}))
+    else:
+        findings.append(finding(
+            "context", 0, "Content Credentials present",
+            ("A manifest was found but no creation action in it asserts generative AI or names a known generator. "
+             if generators or actions else "A manifest was found but its claim and actions could not be decoded. ")
+            + "C2PA is also used by cameras and editors, so its presence alone is not evidence of AI." + notes))
     return findings, info
 
 
