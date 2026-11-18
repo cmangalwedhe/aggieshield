@@ -15,6 +15,14 @@ matrices (attack.mitre.org, atlas.mitre.org) before citing them formally.
 import re
 from urllib.parse import urlparse
 
+
+def _host(url):
+    """Hostname of a URL, or "" if it is malformed (e.g. an unclosed IPv6 bracket). Never raises."""
+    try:
+        return (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
 AI_CAP = ("T1588.007", "Obtain Capabilities: Artificial Intelligence")
 
 VECTORS = {
@@ -151,7 +159,7 @@ def social_engineering(text, extra=None):
             indicators.append({"label": label, "detail": ", ".join(hits[:5])})
 
     for url in re.findall(r"https?://[^\s<>\"')\]]+", text):
-        host = (urlparse(url).hostname or "").lower()
+        host = _host(url)
         flags = []
         if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", host):
             flags.append("raw IP address host")
@@ -170,7 +178,7 @@ def social_engineering(text, extra=None):
             lure = True
             indicators.append({"label": "Suspicious link", "detail": f"{host}: {'; '.join(flags)}"})
     for shown, target in re.findall(r"\[([^\]]*https?://[^\]]+)\]\((https?://[^)]+)\)", text):
-        if urlparse(shown.strip()).hostname != urlparse(target).hostname:
+        if _host(shown.strip()) != _host(target):
             score += 20
             lure = True
             indicators.append({"label": "Link text / target mismatch", "detail": f"shows {shown.strip()} but goes to {target}"})

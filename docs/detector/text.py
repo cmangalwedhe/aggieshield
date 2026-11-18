@@ -283,20 +283,26 @@ def _classifier_findings(text, stats):
     top, conf = fams[0]
     cal = meta.get("calibration", {}).get(top)
     confident = bool(cal) and conf >= cal["threshold"]
-    others = ", ".join(f"{f} {pr:.0%}" for f, pr in fams[1:3] if pr >= 0.1)
+    others = ", ".join(f"{f} {pr:.0%}" for f, pr in fams[1:3] if pr >= 0.1 and f != "Human")
     known = f"Families it knows: {', '.join(meta['families'])}."
     detector_note = (f" Its human-vs-AI part scored AUC {bench['auc']} on the independent 2026 benchmark, too weak to move the AI score, "
                      "so it only names a family." if bench and scale == 0 else "")
-    if confident:
+    if top == "Human":
+        models = {}
+        ai_fams = [(f, pr) for f, pr in fams if f != "Human"]
+        title = f"Trained classifier: reads as human-written ({conf:.0%})"
+        detail = ("Its closest match is the human-written class, so it names no model."
+                  + (f" Closest AI family: {ai_fams[0][0]} {ai_fams[0][1]:.0%}." if ai_fams else "") + detector_note + f" {known}")
+    elif confident:
         # >= 3 points makes the attribution basis "trained classifier" instead of "stylistic resemblance"
         models = {top: round(3 + 3 * conf, 2)}
-        models.update({f: round(pr, 2) for f, pr in fams[1:3] if pr >= 0.1})
+        models.update({f: round(pr, 2) for f, pr in fams[1:3] if pr >= 0.1 and f != "Human"})
         title = f"Trained classifier: likely {top} ({conf:.0%})"
         detail = (f"At this confidence the classifier named {top} correctly {cal['precision']:.0%} of the time on held-out "
                   f"2025 chat replies it never trained on ({cal['support']} cases)." + (f" Next closest: {others}." if others else "")
                   + detector_note + f" {known}")
     else:
-        models = {f: round(pr, 2) for f, pr in fams[:3] if pr >= 0.15}  # weak candidates only
+        models = {f: round(pr, 2) for f, pr in fams[:3] if pr >= 0.15 and f != "Human"}  # weak candidates only
         title = f"Trained classifier: no confident family (closest {top} {conf:.0%})"
         detail = ((f"{top} needs at least {cal['threshold']:.0%} before it is named, the level at which held-out precision reached "
                    f"{cal['precision']:.0%}." if cal else f"For {top} no confidence level reached the precision target on held-out data, "

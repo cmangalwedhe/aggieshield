@@ -32,7 +32,10 @@ UNATTRIBUTED = "Unattributed"
 # Probability mass reserved for "could be any model" when no model-specific hard evidence exists,
 # so weak hints can never show up as "100% Claude".
 UNKNOWN_POINTS = {"classifier": 3.0, "stylometric": 6.0, "forensic": 6.0}
-WEAK_TIERS = ("classifier", "stylometric", "forensic")
+# Tiers whose model names need a clear lead over the runner-up. The classifier is not listed: it only
+# credits a family above that family's calibrated cut-off (measured precision), and on unseen replies
+# applying the clear-lead rule on top removed correct names without making the remaining ones more precise.
+WEAK_TIERS = ("stylometric", "forensic")
 MIN_WEAK_POINTS = 1.3  # weakest total a style-only lead may have before it names a model
 
 

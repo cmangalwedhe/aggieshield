@@ -20,6 +20,14 @@ from email.utils import getaddresses, parseaddr
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
+
+def _host(url):
+    """Hostname of a URL, or "" if it is malformed (e.g. an unclosed IPv6 bracket). Never raises."""
+    try:
+        return (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
 from .core import finding
 from .text import INJECTION
 
@@ -109,10 +117,10 @@ def html(doc):
                 security=bool(inj) or len(txt) >= 40))
             out["signals"]["security"] = out["signals"].get("security") or bool(inj)
     for href, shown in p.links:
-        h_host = (urlparse(href).hostname or "").lower()
+        h_host = _host(href)
         m = re.search(r"(https?://)?([a-z0-9-]+\.)+[a-z]{2,}", shown.lower())
         if h_host and m:
-            s_host = (urlparse(m.group(0) if m.group(1) else "http://" + m.group(0)).hostname or "").lower()
+            s_host = _host(m.group(0) if m.group(1) else "http://" + m.group(0))
             if s_host and _base(s_host) != _base(h_host):
                 out["indicators"].append({"label": "Link text / target mismatch", "detail": f"shows {shown[:60]} but goes to {h_host}",
                                           "points": 20, "lure": True})
