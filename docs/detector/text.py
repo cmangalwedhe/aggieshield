@@ -51,6 +51,22 @@ ARTIFACTS = [
      "A follow-up offer to the prompter about the text itself (\"Would you like me to make this email more urgent?\") was left in. A human author does not offer to rewrite their own message to its recipient."),
     (r"\bChatGPT said:|\bRegenerate response\b", "ChatGPT UI text copied", 5.0, {OPENAI: 5},
      "Interface strings from the ChatGPT web app."),
+    # Footer disclaimers and controls that come along when a whole chat page is selected and copied.
+    (r"\bChatGPT can make mistakes", "ChatGPT disclaimer copied", 5.0, {OPENAI: 6},
+     "The ChatGPT page footer (\"ChatGPT can make mistakes...\") was copied with the reply."),
+    (r"\bClaude can make mistakes|\bClaude is AI and can make mistakes", "Claude disclaimer copied", 5.0, {ANTHROPIC: 6},
+     "The Claude page footer (\"Claude can make mistakes...\") was copied with the reply."),
+    (r"\bGemini can make mistakes|\bGemini may display inaccurate info", "Gemini interface text copied", 5.0, {GOOGLE: 6},
+     "Gemini page text (its \"can make mistakes / may display inaccurate info\" footer) was copied with the reply."),
+    (r"\bGrok can make mistakes", "Grok disclaimer copied", 5.0, {"xAI (Grok)": 6},
+     "The Grok page footer was copied with the reply."),
+    # Branded footers only. The generic "AI-generated content may be incorrect" also appears in policies and
+    # prose, so it names no vendor and is not treated as an artifact.
+    (r"\bCopilot (?:can|may) make mistakes\b|\bCopilot uses AI\b[^\n]{0,80}\b(?:mistakes|incorrect|verify|check)\b",
+     "Microsoft Copilot disclaimer copied", 4.5, {"Microsoft Copilot": 5},
+     "Microsoft Copilot's footer was copied with the reply. This identifies the product surface."),
+    (r"^\s*Thought for \d+(\.\d+)? ?(s|sec|seconds|m|min|minutes)\b", "Reasoning-time label copied", 4.0, {OPENAI: 2, DEEPSEEK: 2},
+     "\"Thought for N seconds\" is the label ChatGPT and DeepSeek show above a reasoning model's answer."),
 ]
 
 # Generic chatbot habits that people also write. Stylometric tier: weak and capped.
@@ -266,23 +282,35 @@ def _classifier_findings(text, stats):
     scale = meta.get("score_weight", 0.0)
     margin = _logit(p["p_ai"]) - _logit(p["threshold"])
     fams = sorted(p["families"].items(), key=lambda kv: -kv[1])
-    accuracy = (f"Held-out family accuracy on its training sources: {ho['family_accuracy']:.0%} across {len(meta['families'])} families. "
-                + (f"Human-vs-AI on the independent 2026 benchmark: AUC {bench['auc']}, {bench['fpr']:.0%} false positives"
-                   + (" - too unreliable to move the AI score, so it is used only to suggest a family when other evidence already points to AI. "
-                      if scale == 0 else ". ") if bench else "")
-                + f"Families it knows: {', '.join(meta['families'])}.")
-    # The family head is weak (about 54% held-out accuracy over 10 families) and near-uniform on
-    # text unlike its training data. Credit only a clear top pick: at least 45% and 1.6x the runner-up.
-    (top, p1), (_, p2) = fams[0], fams[1]
-    confident = p1 >= 0.45 and p1 >= 1.6 * p2
-    models = {top: round(3 * p1, 2)} if confident else {}
-    recall = ho.get("per_family_recall", {}).get(top)
-    accuracy += (f" On held-out data it labels {top} text correctly {recall:.0%} of the time." if recall is not None else "")
-    if not confident:
-        accuracy += f" Its top pick here is not clear enough to use ({p1:.0%} vs {p2:.0%} for {fams[1][0]}), so it names no model."
     weight = max(-1.5, min(1.5, scale * margin)) if scale > 0 else 0
-    title = (f"Trained classifier: closest family {top} ({p1:.0%})" if confident
-             else f"Trained classifier: no clear model family (top guess {top}, {p1:.0%})") + (f", {p['p_ai']:.0%} AI-like" if scale > 0 else "")
+    top, conf = fams[0]
+    cal = meta.get("calibration", {}).get(top)
+    confident = bool(cal) and conf >= cal["threshold"]
+    others = ", ".join(f"{f} {pr:.0%}" for f, pr in fams[1:3] if pr >= 0.1 and f != "Human")
+    known = f"Families it knows: {', '.join(meta['families'])}."
+    detector_note = (f" Its human-vs-AI part scored AUC {bench['auc']} on the independent 2026 benchmark, too weak to move the AI score, "
+                     "so it only names a family." if bench and scale == 0 else "")
+    if top == "Human":
+        models = {}
+        ai_fams = [(f, pr) for f, pr in fams if f != "Human"]
+        title = f"Trained classifier: reads as human-written ({conf:.0%})"
+        detail = ("Its closest match is the human-written class, so it names no model."
+                  + (f" Closest AI family: {ai_fams[0][0]} {ai_fams[0][1]:.0%}." if ai_fams else "") + detector_note + f" {known}")
+    elif confident:
+        # >= 3 points makes the attribution basis "trained classifier" instead of "stylistic resemblance"
+        models = {top: round(3 + 3 * conf, 2)}
+        models.update({f: round(pr, 2) for f, pr in fams[1:3] if pr >= 0.1 and f != "Human"})
+        title = f"Trained classifier: likely {top} ({conf:.0%})"
+        detail = (f"At this confidence the classifier named {top} correctly {cal['precision']:.0%} of the time on validation "
+                  f"2025 chat replies it never trained on ({cal['support']} cases)." + (f" Next closest: {others}." if others else "")
+                  + detector_note + f" {known}")
+    else:
+        models = {f: round(pr, 2) for f, pr in fams[:3] if pr >= 0.15 and f != "Human"}  # weak candidates only
+        title = f"Trained classifier: no confident family (closest {top} {conf:.0%})"
+        detail = ((f"{top} needs at least {cal['threshold']:.0%} before it is named, the level at which validation precision reached "
+                   f"{cal['precision']:.0%}." if cal else f"For {top} no confidence level reached the precision target on validation data, "
+                   "so it is never named on the classifier alone.")
+                  + (f" Other candidates: {others}." if others else "") + detector_note + f" {known}")
     return [finding("classifier", weight, title,
-                    "Character and word n-gram logistic regression trained on RAID (2023 models) and LMArena (2025 chat models). "
-                    + accuracy + " Families change with every model release; treat this as a lead, not a finding.", models)]
+                    "Character, word and formatting n-gram logistic regression trained on LMArena 2025 chat replies. "
+                    + detail + " Model families change with every release; treat this as a lead, not proof.", models)]

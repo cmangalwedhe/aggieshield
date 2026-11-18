@@ -21,6 +21,14 @@ DIM = 1 << 16
 MAX_CHARS = 4000
 _WORD = re.compile(r"[a-z0-9']+|[^\sa-z0-9]")
 _model = None
+_FORMAT = [(n, re.compile(p, re.M)) for n, p in (
+    ("h1", r"^# \S"), ("h2", r"^## \S"), ("h3", r"^### \S"), ("h4", r"^#### \S"),
+    ("star_bullet", r"^\s*\* \S"), ("dash_bullet", r"^\s*- \S"), ("num_list", r"^\s*\d+\. \S"),
+    ("bold_label", r"^\s*(?:[*-] |\d+\. )?\*\*[^*\n]{2,60}:\*\*"), ("bold_label_out", r"^\s*(?:[*-] |\d+\. )?\*\*[^*\n]{2,60}\*\*:"),
+    ("bold_heading_line", r"^\*\*[^*\n]{2,80}\*\*\s*$"), ("hr", r"^\s*(---|\*\*\*|___)\s*$"), ("table", r"^\s*\|.*\|\s*$"),
+    ("emoji", "[\U0001F300-\U0001FAFF✅✨⚠⭐❌✔]"), ("nested", r"^ {2,}[*-] \S"),
+    ("italic", r"(?<![*\w])\*[^*\n]{2,40}\*(?![*\w])"), ("code_inline", r"`[^`\n]{1,40}`"), ("quote", r"^> \S"),
+)]
 
 
 def _h(s):
@@ -54,6 +62,18 @@ def featurize(text):
         if c:
             add("s" + name)
             counts[_h("s" + name)] += min(5, c)
+    # Formatting habits differ strongly between chat products (heading depth, bullet glyph,
+    # bold run-in labels, emoji, tables, horizontal rules, closing question).
+    for name, pat in _FORMAT:
+        c = len(pat.findall(raw))
+        if c:
+            add("f" + name)
+            counts[_h("f" + name)] += min(5, c)
+    tail = raw.rstrip()[-160:]
+    if tail.endswith("?"):
+        add("fend_question")
+    if re.search(r"(let me know|would you like|do you want|i can also|happy to help)", tail.lower()):
+        add("fend_offer")
 
     if not counts:
         return {}
@@ -106,4 +126,5 @@ def predict(text):
     return {"p_ai": p_ai, "threshold": m["threshold"],
             "families": {c: float(v) for c, v in zip(m["fam"]["classes"], fam)},
             "meta": {"families": m["families"], "heldout": m["heldout"], "benchmark": m.get("benchmark"),
-                     "score_weight": m.get("score_weight", 0.0)}}
+                     "score_weight": m.get("score_weight", 0.0), "calibration": m.get("family_calibration") or {},
+                     "target_precision": m.get("target_precision")}}

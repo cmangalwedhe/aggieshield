@@ -24,7 +24,7 @@ TIER_ORDER = ["provenance", "artifact", "classifier", "stylometric", "forensic",
 TIER_BASIS = {
     "provenance": "High - embedded provenance / generator metadata claim",
     "artifact": "Medium-High - model-specific output artifact",
-    "classifier": "Low-Medium - trained classifier (see its measured accuracy)",
+    "classifier": "Medium - trained classifier above its calibrated confidence (see its measured precision)",
     "stylometric": "Low - stylistic resemblance only",
     "forensic": "Low - signal statistics only",
 }
@@ -32,7 +32,10 @@ UNATTRIBUTED = "Unattributed"
 # Probability mass reserved for "could be any model" when no model-specific hard evidence exists,
 # so weak hints can never show up as "100% Claude".
 UNKNOWN_POINTS = {"classifier": 3.0, "stylometric": 6.0, "forensic": 6.0}
-WEAK_TIERS = ("classifier", "stylometric", "forensic")
+# Tiers whose model names need a clear lead over the runner-up. The classifier is not listed: it only
+# credits a family above that family's calibrated cut-off (measured precision), and on unseen replies
+# applying the clear-lead rule on top removed correct names without making the remaining ones more precise.
+WEAK_TIERS = ("stylometric", "forensic")
 MIN_WEAK_POINTS = 1.3  # weakest total a style-only lead may have before it names a model
 
 
@@ -96,7 +99,7 @@ def attribute(findings):
                 continue
             points[model] = points.get(model, 0.0) + pts
             # weak hints (<3 pts) from a hard tier only count as a stylistic resemblance
-            tier = f["tier"] if pts >= 3 or f["tier"] in ("classifier", "stylometric", "forensic") else "stylometric"
+            tier = f["tier"] if pts >= 3 or f["tier"] in ("stylometric", "forensic") else "stylometric"
             cur = best_tier.get(model)
             if cur is None or TIER_ORDER.index(tier) < TIER_ORDER.index(cur):
                 best_tier[model] = tier
