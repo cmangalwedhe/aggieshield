@@ -116,9 +116,16 @@ PRIORITY = ["prompt_injection", "quishing", "callback", "bec", "fake_candidate",
 
 # A media word ("video", "call", "photo") only counts toward deepfake / synthetic image / vishing when the
 # description also reports something wrong with it, or an attack around it.
-MEDIA_ANOMALY = (r"deepfake|synthetic|forg(ed|ery)|fake|impersonat|clone|sounded (exactly |just )?like|didn'?t sound like|glitch"
-                 r"|lip.?sync|fraud|invoice|wire transfer|gift cards?|vish|(looked|seemed|was|felt) (off|wrong|weird|strange|unnatural|fake|robotic)"
-                 r"|unnatural|robotic|froze|frozen|flicker|blink|odd (pauses|lighting|movements?)")
+MEDIA_ANOMALY = (r"deepfake|synthetic|forg(ed|ery)|fake|impersonat|clone|sounded (exactly |just )?like|didn'?t sound like"
+                 r"|lip.?sync|fraud|vish|unnatural|robotic|blink"
+                 # a suspicious request made during the call, not a topic mentioned in passing
+                 r"|(asked|asking|requested|requesting|told \w+ to|urged|pressur\w+)[^.]{0,50}(payment|\bpay\b|wire|transfer|gift cards?|invoice|password|credential|code)"
+                 # an anomaly in a person, not in the stream: "face looked off", "voice sounded robotic"
+                 r"|(face|faces|voice|eyes|mouth|lips|skin|expression|hands?|he|she|they) (looked|seemed|sounded|felt|was|were) "
+                 r"(off|wrong|weird|strange|unnatural|fake|robotic|distorted|blurry)"
+                 r"|(face|faces|mouth|lips)[^.]{0,40}(glitch|warp|flicker|blur)|(glitch|warp|flicker|blur)[^.]{0,40}(face|mouth|lips)"
+                 r"|odd (pauses|lighting|movements?)")
+# Routine call trouble ("the video froze", "the camera was off", "the stream glitched") is not an anomaly.
 EXPLICIT_ATTACK = r"phish|vish|fraud|jailbreak|prompt injection|deepfake|impersonat|forg(ed|ery)|clone|malware|ransomware|disinfo|misinfo|fake |unpaid toll|^bec$"
 
 AI_ENABLEMENT_CUES = [
