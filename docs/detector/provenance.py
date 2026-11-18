@@ -37,22 +37,52 @@ C2PA_VENDORS = [
     (rb"Ideogram", "Ideogram"),
     (rb"Leonardo\.?[Aa][Ii]", "Leonardo AI"),
 ]
-# Manifest fields that name the tool that produced the asset (CBOR or JSON encoded).
-GENERATOR_KEYS = rb"claim_generator(?:_info)?|softwareAgent"
+def _read_string(buf, i):
+    """Read the string value that starts at buf[i]: a JSON ``": "value"`` or a CBOR text string."""
+    m = re.match(rb'"?\s*:\s*"((?:\\.|[^"\\]){1,200})"', buf[i:i + 260])
+    if m:
+        return m.group(1)
+    if i >= len(buf):
+        return None
+    head = buf[i]
+    if 0x60 <= head <= 0x77:  # CBOR text string, length in the header byte
+        n, start = head - 0x60, i + 1
+    elif head == 0x78 and i + 1 < len(buf):
+        n, start = buf[i + 1], i + 2
+    elif head == 0x79 and i + 2 < len(buf):
+        n, start = int.from_bytes(buf[i + 1:i + 3], "big"), i + 3
+    else:
+        return None
+    return buf[start:start + n] if 0 < n <= 256 else None
+
+
+def _generator_values(region):
+    """String values of the manifest fields that name the producing tool.
+
+    claim_generator (a string), claim_generator_info[].name, and an action's softwareAgent (a string,
+    or a map with a name). Only the value itself is returned, never surrounding text.
+    """
+    values = []
+    for m in re.finditer(rb"claim_generator(?!_info)|softwareAgent|claim_generator_info", region):
+        value = None if m.group(0) == b"claim_generator_info" else _read_string(region, m.end())
+        if value is None:  # map or array of maps: take its "name" entry
+            n = re.search(rb'"?name', region[m.end():m.end() + 64])
+            value = _read_string(region, m.end() + n.end()) if n else None
+        if value:
+            values.append(value)
+    return values
 
 
 def _c2pa_vendors(region):
-    """Vendors named by the manifest's generator fields, else elsewhere in the manifest.
+    """(vendors named in generator field values, vendors only mentioned elsewhere in the manifest).
 
-    Google and Microsoft also appear as camera makers and certificate authorities, so outside the
-    generator fields they do not count on their own.
+    Only the first list attributes the asset. A vendor that appears in a title, an ingredient, a
+    certificate or free text is reported for information but never names the model.
     """
-    windows = b" ".join(region[m.end():m.end() + 200] for m in re.finditer(GENERATOR_KEYS, region))
-    named = [label for pat, label in C2PA_VENDORS if re.search(pat, windows)]
-    if named:
-        return named, True
-    anywhere = [label for pat, label in C2PA_VENDORS if re.search(pat, region)]
-    return [v for v in anywhere if not v.startswith(("Google", "Microsoft"))], False
+    values = b" | ".join(_generator_values(region))
+    named = [label for pat, label in C2PA_VENDORS if re.search(pat, values)]
+    mentioned = [label for pat, label in C2PA_VENDORS if label not in named and re.search(pat, region)]
+    return named, mentioned, values.decode("utf-8", "replace")[:160]
 
 
 AI_SOURCE_TYPES = {
@@ -83,16 +113,21 @@ def scan(data: bytes):
     ai_types = source_types & set(AI_SOURCE_TYPES)
     capture_types = source_types & CAPTURE_SOURCE_TYPES
     info.update(c2pa=has_c2pa, digitalSourceType=sorted(source_types))
-    vendors, from_generator = _c2pa_vendors(region) if has_c2pa else ([], False)
+    vendors, mentioned, gen_text = _c2pa_vendors(region) if has_c2pa else ([], [], "")
     if has_c2pa:
+        info["c2pa_generator"] = gen_text
         info["c2pa_vendors"] = vendors
-    where = "the manifest's generator field" if from_generator else "the manifest"
+    where = f"the manifest's generator field (\"{gen_text}\")"
+    also = (f" The manifest also mentions {', '.join(mentioned)} outside its generator fields; that is not used to name the "
+            "model." if mentioned else "")
     if has_c2pa and ai_types:
         findings.append(finding(
             "provenance", 6.0, "C2PA Content Credentials declare AI generation",
             f"A C2PA manifest is embedded and asserts digitalSourceType = {', '.join(sorted(ai_types))} "
             f"({AI_SOURCE_TYPES[sorted(ai_types)[0]]}). "
-            + (f"Tool named in {where}: {', '.join(vendors)}. " if vendors else "No known generator is named in the manifest. ")
+            + (f"Tool named in {where}: {', '.join(vendors)}. " if vendors
+               else "Its generator field names no known AI tool" + (f" (\"{gen_text}\")" if gen_text else "") + ". ")
+            + also.lstrip() + (" " if also else "")
             + "Signature not validated locally - confirm with c2patool or contentcredentials.org/verify.",
             {v: 6 for v in vendors} if not capture_types else {}))
     elif has_c2pa and capture_types and not ai_types:
@@ -101,7 +136,7 @@ def scan(data: bytes):
             f"Manifest asserts digitalSourceType = {', '.join(sorted(capture_types))}. "
             "This is how C2PA-enabled cameras and phones label real captures. Signature not validated locally."))
     elif has_c2pa and (named := [v for v in vendors if not v.startswith(("Google", "Microsoft")) or re.search(
-            rb"Imagen|Gemini|Veo[ \-]?\d|Nano Banana|Microsoft Designer|Bing Image Creator", region)]):
+            r"Imagen|Gemini|Veo[ \-]?\d|Nano Banana|Microsoft Designer|Bing Image Creator", gen_text)]):
         # Without an AI source type, "Google" / "Microsoft" alone may be a phone camera or an editor,
         # so they only count when one of their generative products is named.
         findings.append(finding(
@@ -112,7 +147,7 @@ def scan(data: bytes):
     elif has_c2pa:
         findings.append(finding("context", 0, "Content Credentials present",
                                 "A manifest was found but nothing in it asserts generative AI or names a known generator. "
-                                "C2PA is also used by cameras and editors, so its presence alone is not evidence of AI."))
+                                "C2PA is also used by cameras and editors, so its presence alone is not evidence of AI." + also))
     return findings, info
 
 

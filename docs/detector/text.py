@@ -60,8 +60,9 @@ ARTIFACTS = [
      "Gemini page text (its \"can make mistakes / may display inaccurate info\" footer) was copied with the reply."),
     (r"\bGrok can make mistakes", "Grok disclaimer copied", 5.0, {"xAI (Grok)": 6},
      "The Grok page footer was copied with the reply."),
-    # "Copilot can make mistakes" alone is the footer; the old pattern needed a second keyword after it and never matched.
-    (r"\bCopilot (?:can|may) make mistakes\b|\bCopilot uses AI\b[^\n]{0,80}\b(?:mistakes|incorrect|verify|check)\b|\bAI-generated content may be incorrect\b",
+    # Branded footers only. The generic "AI-generated content may be incorrect" also appears in policies and
+    # prose, so it names no vendor and is not treated as an artifact.
+    (r"\bCopilot (?:can|may) make mistakes\b|\bCopilot uses AI\b[^\n]{0,80}\b(?:mistakes|incorrect|verify|check)\b",
      "Microsoft Copilot disclaimer copied", 4.5, {"Microsoft Copilot": 5},
      "Microsoft Copilot's footer was copied with the reply. This identifies the product surface."),
     (r"^\s*Thought for \d+(\.\d+)? ?(s|sec|seconds|m|min|minutes)\b", "Reasoning-time label copied", 4.0, {OPENAI: 2, DEEPSEEK: 2},
