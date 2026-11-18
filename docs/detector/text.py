@@ -97,14 +97,17 @@ STOCK = [
     r"to ensure (the )?(continued|uninterrupted|security)",
 ]
 
+# Per-vendor phrasing hints. Only habits that are rare in other vendors' output belong here:
+# shared chat formatting (bold-label bullets, "---" dividers, "Of course."/"Here's a breakdown"
+# openers, em-dashes) is written by ChatGPT, Gemini and Claude alike, so it moves the AI score
+# but never the attribution. Points are small; core.attribute() also demands a clear margin.
 STYLE_HINTS = [
-    (OPENAI, r"\butiliz(e|es|ing)\b", 0.5), (OPENAI, r"here'?s the (kicker|thing|catch)", 0.8),
-    (OPENAI, r"(?m)^\s*[✅\U0001F680\U0001F511\U0001F4A1\U0001F4CC\U0001F50D⚠\U0001F3AF\U0001F9E0]", 1.0),
-    (ANTHROPIC, r"\bi'd be happy to\b", 0.8), (ANTHROPIC, r"\bgenuinely\b", 0.6), (ANTHROPIC, r"\bstraightforward\b", 0.5),
-    (ANTHROPIC, r"\bi (should|want to) (note|mention|be (clear|direct|upfront|honest))", 0.9), (ANTHROPIC, r"\byou'?re absolutely right\b", 1.2),
-    (ANTHROPIC, r"\bi aim to\b", 0.8), (ANTHROPIC, r"\bthat said,", 0.3), (ANTHROPIC, r"\bi appreciate (you|your|the)\b", 0.5),
-    (GOOGLE, r"here'?s a (breakdown|summary) of", 0.8), (GOOGLE, r"(?m)^\s*[\*\-] \*\*[^*\n]{2,40}:\*\* ", 0.5),
-    (GOOGLE, r"(?m)^---\s*$", 0.3), (GOOGLE, r"^of course[.!]", 0.8),
+    (OPENAI, r"\butiliz(e|es|ing)\b", 0.5),  # CMU 5-model attribution study: GPT-4o over-uses "utilize"
+    (OPENAI, r"here'?s the (kicker|thing)\b", 0.8),
+    (OPENAI, r"(?m)^\s*(#{1,4}\s*)?[\u2705\U0001F680\U0001F511\U0001F4A1\U0001F4CC\U0001F50D\u26A0\U0001F3AF\U0001F9E0\U0001F6A9\U0001F3A3\U0001F512\U0001F510]", 1.0),
+    (ANTHROPIC, r"\byou'?re absolutely right\b", 1.2),
+    (ANTHROPIC, r"\bi (should|want to) (note|mention|be (clear|direct|upfront|honest))\b", 0.9),
+    (ANTHROPIC, r"\bi aim to\b", 0.8),
 ]
 
 CONTRACTION = re.compile(r"\b\w+('|’)(t|s|re|ve|ll|d|m)\b", re.I)
@@ -188,13 +191,13 @@ def analyze(text: str):
         findings.append(finding("stylometric", 0.4 * scale, f"Em-dash density: {drate:.1f} per 1,000 words",
                                 "Heavy em-dash use is a fine-tuning signature. Published measurements put GPT-4.1-class models "
                                 "near 9 per 1,000 words even when told to avoid them; recent Claude and Gemini models use far fewer. "
-                                "Classic literature and professional editing also use em-dashes heavily, so this is weak.",
-                                {OPENAI: 1.5 if drate >= 6 else 0.8}))
+                                "Claude, Gemini, classic literature and professional editors also use em-dashes heavily, so this "
+                                "raises the AI score slightly but is not used to name a model."))
 
     para = re.findall(r"\b(not (just|only|merely)\b[^.!?\n]{2,60}\b(but|it'?s)\b|isn'?t (just |only |merely )?about [^.!?\n]{2,60}(—|-|;|,) ?it'?s)", low)
     if para:
         findings.append(finding("stylometric", min(1.0, 0.5 * len(para)) * max(scale, 0.5), f"\"Not just X, but Y\" constructions x{len(para)}",
-                                "Negative parallelism is one of the most persistent LLM rhetorical habits.", {OPENAI: 0.5}))
+                                "Negative parallelism is one of the most persistent LLM rhetorical habits, across vendors."))
 
     md = len(re.findall(r"\*\*[^*\n]+\*\*", text)) + len(re.findall(r"(?m)^#{1,4} \S", text))
     if md >= 2:
@@ -268,9 +271,18 @@ def _classifier_findings(text, stats):
                    + (" - too unreliable to move the AI score, so it is used only to suggest a family when other evidence already points to AI. "
                       if scale == 0 else ". ") if bench else "")
                 + f"Families it knows: {', '.join(meta['families'])}.")
-    models = {f: round(2 * pr, 2) for f, pr in fams[:3] if pr >= 0.2}
+    # The family head is weak (about 54% held-out accuracy over 10 families) and near-uniform on
+    # text unlike its training data. Credit only a clear top pick: at least 45% and 1.6x the runner-up.
+    (top, p1), (_, p2) = fams[0], fams[1]
+    confident = p1 >= 0.45 and p1 >= 1.6 * p2
+    models = {top: round(3 * p1, 2)} if confident else {}
+    recall = ho.get("per_family_recall", {}).get(top)
+    accuracy += (f" On held-out data it labels {top} text correctly {recall:.0%} of the time." if recall is not None else "")
+    if not confident:
+        accuracy += f" Its top pick here is not clear enough to use ({p1:.0%} vs {p2:.0%} for {fams[1][0]}), so it names no model."
     weight = max(-1.5, min(1.5, scale * margin)) if scale > 0 else 0
-    title = f"Trained classifier: closest family {fams[0][0]} ({fams[0][1]:.0%})" + (f", {p['p_ai']:.0%} AI-like" if scale > 0 else "")
+    title = (f"Trained classifier: closest family {top} ({p1:.0%})" if confident
+             else f"Trained classifier: no clear model family (top guess {top}, {p1:.0%})") + (f", {p['p_ai']:.0%} AI-like" if scale > 0 else "")
     return [finding("classifier", weight, title,
                     "Character and word n-gram logistic regression trained on RAID (2023 models) and LMArena (2025 chat models). "
                     + accuracy + " Families change with every model release; treat this as a lead, not a finding.", models)]

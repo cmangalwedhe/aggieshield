@@ -32,6 +32,8 @@ UNATTRIBUTED = "Unattributed"
 # Probability mass reserved for "could be any model" when no model-specific hard evidence exists,
 # so weak hints can never show up as "100% Claude".
 UNKNOWN_POINTS = {"classifier": 3.0, "stylometric": 6.0, "forensic": 6.0}
+WEAK_TIERS = ("classifier", "stylometric", "forensic")
+MIN_WEAK_POINTS = 1.3  # weakest total a style-only lead may have before it names a model
 
 
 def finding(tier, weight, title, detail, models=None, security=False):
@@ -101,9 +103,19 @@ def attribute(findings):
     if not points:
         return []
     strongest = min((best_tier[m] for m in points), key=TIER_ORDER.index)
+    ranked = sorted(points.items(), key=lambda kv: -kv[1])
+    if strongest in WEAK_TIERS:
+        # Style and classifier hints only name a model when one clearly leads; otherwise a
+        # near-tie between vendors would be shown as a confident-looking split.
+        p1 = ranked[0][1]
+        p2 = ranked[1][1] if len(ranked) > 1 else 0.0
+        if p1 < MIN_WEAK_POINTS or p1 < 2 * p2:
+            return [{"model": UNATTRIBUTED, "share": 100,
+                     "basis": "Style hints do not single out one model. Naming a vendor needs a model-specific artifact, "
+                              "provenance metadata, or a clear stylistic lead."}]
     unknown = UNKNOWN_POINTS.get(strongest, 0.0)
     total = sum(points.values()) + unknown
-    ranked = sorted(points.items(), key=lambda kv: -kv[1])[:5]
+    ranked = ranked[:5]
     out = [{"model": m, "share": round(100 * p / total), "basis": TIER_BASIS.get(best_tier[m], "Low")} for m, p in ranked]
     if unknown:
         out.append({"model": UNATTRIBUTED, "share": round(100 * unknown / total),
