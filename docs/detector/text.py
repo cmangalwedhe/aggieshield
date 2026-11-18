@@ -56,12 +56,14 @@ ARTIFACTS = [
      "The ChatGPT page footer (\"ChatGPT can make mistakes...\") was copied with the reply."),
     (r"\bClaude can make mistakes|\bClaude is AI and can make mistakes", "Claude disclaimer copied", 5.0, {ANTHROPIC: 6},
      "The Claude page footer (\"Claude can make mistakes...\") was copied with the reply."),
-    (r"\bGemini can make mistakes|\bGemini may display inaccurate info|\bShow drafts\b", "Gemini interface text copied", 5.0, {GOOGLE: 6},
-     "Gemini page text (its \"can make mistakes / may display inaccurate info\" footer or the \"Show drafts\" control) was copied with the reply."),
+    (r"\bGemini can make mistakes|\bGemini may display inaccurate info", "Gemini interface text copied", 5.0, {GOOGLE: 6},
+     "Gemini page text (its \"can make mistakes / may display inaccurate info\" footer) was copied with the reply."),
     (r"\bGrok can make mistakes", "Grok disclaimer copied", 5.0, {"xAI (Grok)": 6},
      "The Grok page footer was copied with the reply."),
-    (r"\bAI-generated content may be incorrect\b", "Microsoft Copilot disclaimer copied", 4.5, {"Microsoft Copilot (OpenAI models)": 5},
-     "Microsoft Copilot's footer was copied with the reply. Copilot runs OpenAI models."),
+    # "Copilot can make mistakes" alone is the footer; the old pattern needed a second keyword after it and never matched.
+    (r"\bCopilot (?:can|may) make mistakes\b|\bCopilot uses AI\b[^\n]{0,80}\b(?:mistakes|incorrect|verify|check)\b|\bAI-generated content may be incorrect\b",
+     "Microsoft Copilot disclaimer copied", 4.5, {"Microsoft Copilot": 5},
+     "Microsoft Copilot's footer was copied with the reply. This identifies the product surface."),
     (r"^\s*Thought for \d+(\.\d+)? ?(s|sec|seconds|m|min|minutes)\b", "Reasoning-time label copied", 4.0, {OPENAI: 2, DEEPSEEK: 2},
      "\"Thought for N seconds\" is the label ChatGPT and DeepSeek show above a reasoning model's answer."),
 ]
@@ -298,14 +300,14 @@ def _classifier_findings(text, stats):
         models = {top: round(3 + 3 * conf, 2)}
         models.update({f: round(pr, 2) for f, pr in fams[1:3] if pr >= 0.1 and f != "Human"})
         title = f"Trained classifier: likely {top} ({conf:.0%})"
-        detail = (f"At this confidence the classifier named {top} correctly {cal['precision']:.0%} of the time on held-out "
+        detail = (f"At this confidence the classifier named {top} correctly {cal['precision']:.0%} of the time on validation "
                   f"2025 chat replies it never trained on ({cal['support']} cases)." + (f" Next closest: {others}." if others else "")
                   + detector_note + f" {known}")
     else:
         models = {f: round(pr, 2) for f, pr in fams[:3] if pr >= 0.15 and f != "Human"}  # weak candidates only
         title = f"Trained classifier: no confident family (closest {top} {conf:.0%})"
-        detail = ((f"{top} needs at least {cal['threshold']:.0%} before it is named, the level at which held-out precision reached "
-                   f"{cal['precision']:.0%}." if cal else f"For {top} no confidence level reached the precision target on held-out data, "
+        detail = ((f"{top} needs at least {cal['threshold']:.0%} before it is named, the level at which validation precision reached "
+                   f"{cal['precision']:.0%}." if cal else f"For {top} no confidence level reached the precision target on validation data, "
                    "so it is never named on the classifier alone.")
                   + (f" Other candidates: {others}." if others else "") + detector_note + f" {known}")
     return [finding("classifier", weight, title,

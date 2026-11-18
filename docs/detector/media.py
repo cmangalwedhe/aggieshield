@@ -2,6 +2,7 @@
 import io
 import re
 import wave
+import xml.etree.ElementTree as ET
 
 import numpy as np
 from PIL import Image
@@ -67,8 +68,33 @@ def _generator_metadata(img, info):
     for key, label in (("invokeai_metadata", "InvokeAI"), ("sd-metadata", "InvokeAI"), ("fooocus_scheme", "Fooocus")):
         if key in meta:
             out.append(finding("provenance", 5.0, f"{label} generation metadata", f"PNG chunk \"{key}\" is written by {label}.", {SD: 5}))
-    if software and re.search(r"NovelAI|Midjourney|DALL|Firefly|Stable Diffusion", str(software), re.I):
-        out.append(finding("provenance", 4.0, f"EXIF Software tag: {software}", "The Software field names a generative tool."))
+    fields = {"EXIF Software": software}
+    for key in ("Software", "Generator", "CreatorTool"):
+        if key in meta:
+            fields[f"{img.format} {key}"] = meta[key]
+    xmp = meta.get("XML:com.adobe.xmp") or meta.get("xmp")
+    if xmp:
+        try:
+            root = ET.fromstring(xmp)
+        except ET.ParseError:
+            root = None
+        if root is not None:
+            for node in root.iter():
+                for key, value in [(node.tag, node.text), *node.attrib.items()]:
+                    if key == "{http://ns.adobe.com/xap/1.0/}CreatorTool" and value:
+                        fields["XMP CreatorTool"] = value
+                    if key == "{http://iptc.org/std/Iptc4xmpExt/2008-02-29/}DigitalSourceType" and value:
+                        source = value.rstrip("/").rsplit("/", 1)[-1].lower()
+                        if source in ("trainedalgorithmicmedia", "compositewithtrainedalgorithmicmedia"):
+                            out.append(finding("provenance", 4, "IPTC DigitalSourceType declares AI use",
+                                               f"Unsigned XMP source type: {source}."))
+    for field, value in fields.items():
+        if value:
+            out.extend(provenance.generator_field(field, value))
+    description = meta.get("Description", "") + " " + comment
+    if re.search(r"Job ID: ?[0-9a-f]{8}-[0-9a-f]{4}", description, re.I):
+        out.append(finding("provenance", 4, "Midjourney job metadata",
+                           "The image description contains a Midjourney-style job ID.", {"Midjourney": 5}))
 
     if make and model and (sub.get(33434) or sub.get(33437)):
         out.append(finding("provenance", -1.5, f"Camera EXIF present ({make} {model})",
@@ -143,6 +169,7 @@ def pixel_forensics(img, info):
 # ------------------------------------------------------------------ video ---
 def video(data: bytes, frame: bytes | None = None):
     findings, info = provenance.scan(data)
+    findings.extend(provenance.container_generator(data))
     head = data[:16]
     info["container"] = ("MP4/MOV" if b"ftyp" in head else "WebM/Matroska" if head[:4] == b"\x1a\x45\xdf\xa3"
                          else "AVI" if head[:4] == b"RIFF" else "unknown")
@@ -170,6 +197,7 @@ def video(data: bytes, frame: bytes | None = None):
 # ------------------------------------------------------------------ audio ---
 def audio(data: bytes):
     findings, info = provenance.scan(data)
+    findings.extend(provenance.container_generator(data))
     if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
         try:
             with wave.open(io.BytesIO(data)) as wf:

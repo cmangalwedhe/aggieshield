@@ -51,28 +51,37 @@ class _Case:
     """Collects artifacts plus the threat signals they contribute."""
 
     def __init__(self):
-        self.artifacts, self.texts, self.indicators, self.signals = [], [], [], {}
+        self.artifacts = []
+        self.candidates = []
+
+    def add(self, artifact, body="", indicators=None, signals=None):
+        signals = dict(signals or {})
+        signals["security"] = signals.get("security") or any(f["security"] for f in artifact["findings"])
+        se = threat.social_engineering(body, indicators) if body or indicators else None
+        candidates = threat.vector_scores("auto", "", body, se, signals)
+        artifact["threat"] = threat.assessment(threat.rank([("", candidates)]), se=se,
+                                              ai_score=artifact["score"], security=signals["security"])
+        self.candidates.append((artifact["name"], candidates))
+        self.artifacts.append(artifact)
 
     def doc(self, kind, name, parsed, data=None, depth=0):
         findings = list(parsed["findings"])
         info = dict(parsed["info"])
-        if data is not None and kind != "email":
-            f, i = provenance.scan(data)
-            findings += f
-            info.update({k: v for k, v in i.items() if v})
+        if kind == "pdf" and data is not None:
+            claims, details = provenance.scan(data)
+            findings.extend(claims)
+            info.update({k: v for k, v in details.items() if v})
         body = parsed["text"].strip()
         if body:
             f, i = text.analyze(body)
             findings += f
             info.update(i)
-            self.texts.append(body)
         else:
             findings.append(finding_ctx("No readable text", "Only metadata and structure were checked."))
         if data is not None:
             info["bytes"] = len(data)
-        self.indicators += parsed["indicators"]
-        self.signals.update({k: v for k, v in parsed["signals"].items() if v})
-        self.artifacts.append(_build("document" if kind != "email" else "text", name, findings, info))
+        self.add(_build("document" if kind != "email" else "text", name, findings, info),
+                 body, parsed["indicators"], parsed["signals"])
         for fn, ctype, payload in parsed["attachments"][:MAX_ATTACHMENTS]:
             if depth == 0 and payload:
                 self.file(payload, fn, ctype, depth=1, label=f"Attachment: {fn}")
@@ -89,6 +98,7 @@ class _Case:
             return self.doc("office", name, document.office(data), data, depth)
         if kind == "html":
             return self.doc("html", name, document.html(data.decode("utf-8", "replace")), data, depth)
+        doc = ""
         if ext in IMAGE_EXT or mime.startswith("image/"):
             f, info, k = *media.image(data), "image"
         elif ext in VIDEO_EXT or mime.startswith("video/"):
@@ -103,9 +113,8 @@ class _Case:
                 return f"Unsupported file type: .{ext or '?'}. Use text, email, HTML, PDF, Office, image, video or audio."
             f, info = text.analyze(doc)
             k = "text"
-            self.texts.append(doc)
         info["bytes"] = len(data)
-        self.artifacts.append(_build(k, name, f, info))
+        self.add(_build(k, name, f, info), doc)
         return None
 
 
@@ -119,8 +128,7 @@ def analyze(vector="auto", summary="", body="", file=None, filename="", mime="",
 
     if body.strip():
         f, info = text.analyze(body)
-        case.artifacts.append(_build("text", "Pasted text", f, info))
-        case.texts.append(body)
+        case.add(_build("text", "Pasted text", f, info), body)
 
     data = _bytes(file)
     if data is not None:
@@ -132,10 +140,11 @@ def analyze(vector="auto", summary="", body="", file=None, filename="", mime="",
         return json.dumps({"error": "Provide text, a file, or a threat summary."})
 
     arts = case.artifacts
-    top = max(arts, key=lambda a: a["score"]) if arts else None
-    sec = sum(1 for a in arts for f in a["findings"] if f["security"])
-    kinds = {a["kind"] for a in arts}
-    kind = next((k for k in ("video", "audio", "image") if k in kinds), top["kind"] if top else "text")
-    context = threat.assess(vector, summary, kind, "\n\n".join(case.texts) or None, top["score"] if top else None, sec,
-                            signals=case.signals, extra_indicators=case.indicators)
+    if len(arts) == 1 and vector not in threat.VECTORS and not summary.strip():
+        context = dict(arts[0]["threat"])
+        context["source"] = arts[0]["name"]
+    else:
+        analyst = threat.vector_scores(vector, summary, "", None, {})
+        ranked = threat.rank([("Analyst", analyst), *case.candidates])
+        context = threat.assessment(ranked, vector, summary)
     return json.dumps({"artifacts": arts, "threat": context})
