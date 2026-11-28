@@ -2,6 +2,17 @@
 
 CSCE 477 (Cybersecurity), Dr. Kumar, Texas A&M University.
 
+## Team Alpha
+
+- Chinmay Mangalwedhe
+- Hitansh Mendiratta
+- Charvi Pattila
+- Kade Mertins
+- Kenny Le
+- Alex Pierce
+
+## Overview
+
 AggieShield takes suspicious content from an attack (an email, a message, a document, an image, a video or an
 audio clip) and estimates:
 
