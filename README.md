@@ -196,6 +196,32 @@ All test inputs are built in `tests/samples.py`. The vendor-style text samples a
 typical formatting, not real model output, so passing tests show the logic behaves as designed; they do not
 measure accuracy on real-world content.
 
+**Reproducing the report's results.** `tests/reproduce_results.py` regenerates the numbers in Section V of the
+final report: the engine's output on the 23 constructed inputs (Table III), the held-out classifier metrics stored
+in `docs/detector/text_model.json` (Table IV), and local timing. From the repository root:
+
+```bash
+.venv/bin/python tests/reproduce_results.py
+```
+
+Expected: `inputs=23 scored_artifacts=24 wrong_vendor=0/24`, held-out AUC 0.983 on 4,412 replies, and precision
+when a family is named of 0.782. Timing varies by machine.
+
+**Retraining the classifier.** `tools/` contains the pipeline that produced `docs/detector/text_model.json`.
+It needs scikit-learn, scipy, pyarrow, fsspec and aiohttp in addition to `requirements.txt`. The detector head
+(human vs AI) trains on a sample of RAID (Dugan et al., ACL 2024) plus LMArena replies; the family head trains on
+LMArena `arena-human-preference-140k` (2025). The TextSight 2026 control set is used only for evaluation, and
+gates the detector's weight in the AI score (AUC >= 0.8 and FPR <= 5% required; it scored 0.799, so the weight is 0).
+
+```bash
+python tools/fetch_raid_sample.py --groups 90 --per-model 450 --out data/raid_sample.jsonl
+python tools/fetch_arena_sample.py --groups 42 --per-family 2000 --out data/arena_large.jsonl
+python tools/fetch_benchmark.py
+python tools/train_text_classifier.py --detector data/raid_sample.jsonl data/arena_large.jsonl --family data/arena_large.jsonl
+```
+
+Splits use a fixed seed (477). Neither head trains on the other's held-out rows.
+
 **Browser check.** The unit tests run the Python code directly, not through Pyodide. After changing
 `docs/app.js` or anything Pyodide loads, also start the local server, wait for "engine ready", and run each of
 the three sample buttons plus one image upload, checking the browser console for errors.
@@ -234,6 +260,10 @@ docs/                       the website (published by GitHub Pages)
 tests/
   test_engine.py            end-to-end test suite
   samples.py                constructed test inputs
+  reproduce_results.py      regenerates the report's Section V results
+tools/
+  fetch_*.py                download the RAID, LMArena and TextSight samples
+  train_text_classifier.py  trains both classifier heads and writes text_model.json
 requirements.txt            numpy and Pillow, for local runs and tests
 ```
 
@@ -248,11 +278,12 @@ requirements.txt            numpy and Pillow, for local runs and tests
 - **Absence proves nothing.** Screenshots, re-saves and social platforms strip metadata. Paraphrasing removes
   style tells. Unsigned metadata can be forged.
 - **Text attribution from style is weak.** Plain prose with no leaked artifact usually comes back
-  Unattributed. The classifier's measured precision when it names a family ranges from about 68% (Qwen) to 87%
-  (Claude) on held-out 2025 chat replies, and it never names Cohere. Vocabulary habits also drift with each model
+  Unattributed. The classifier's measured precision when it names a family ranges from about 65% (DeepSeek) to
+  87% (Claude) on held-out 2025 chat replies, and it never names Cohere. Vocabulary habits also drift with each model
   release.
-- **The classifier's training pipeline is not in this repository.** Only the trained weights
-  (`docs/detector/text_model.json`) are committed, so it cannot be retrained from this repo alone.
+- **Training data is not committed.** `tools/` holds the full training pipeline, but the datasets are
+  downloaded at training time (`data/` is git-ignored), so retraining needs network access and the three
+  public datasets below.
 - **Video and audio are shallow.** Video gets container metadata plus single-frame pixel statistics; there is
   no temporal deepfake model. Signal analysis for audio covers WAV only.
 - **Browser limits.** Files over 100 MB are refused, and analysis runs on the page's main thread, so a large
